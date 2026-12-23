@@ -85,12 +85,6 @@ export function useKeyboardShortcuts(
       // shortcut may fire during the splash screen — including the F-keys.
       if (!ready) return;
 
-      if (e.key === "F11") {
-        e.preventDefault();
-        h.toggleZen();
-        return;
-      }
-
       if (e.key === "Escape") {
         const target = e.target instanceof HTMLElement ? e.target : null;
         const secondaryUiOpen = target?.closest(
@@ -102,22 +96,38 @@ export function useKeyboardShortcuts(
         return;
       }
 
-      if (e.key === "F2") {
-        // Not over a modal: F2 answers the dialog's own keyboard first, and
-        // stacking a rename on a question already on screen traps the focus
-        // in whichever of the two dialogs mounted last.
-        if (!modalOpen()) {
+      /*
+       * The keyboard belongs to the modal. A question on screen is answered
+       * first: a save behind its back writes what it is asking about, a close
+       * stacks a second alertdialog whose sibling listener answers the same
+       * Escape, and a tab cycle under it prints the wrong document. The keys
+       * are swallowed rather than left to the browser — Ctrl+W in the web
+       * build would close the browser tab itself. AltGr (Ctrl+Alt) is not a
+       * shortcut but the next character, in a dialog's text field as much as
+       * in the editor, and passes through untouched.
+       */
+      if (modalOpen()) {
+        if (e.key === "F11" || e.key === "F1" || e.key === "F2" || ((e.ctrlKey || e.metaKey) && !e.altKey)) {
           e.preventDefault();
-          h.rename();
         }
         return;
       }
 
+      if (e.key === "F11") {
+        e.preventDefault();
+        h.toggleZen();
+        return;
+      }
+
+      if (e.key === "F2") {
+        e.preventDefault();
+        h.rename();
+        return;
+      }
+
       if (e.key === "F1") {
-        if (!modalOpen()) {
-          e.preventDefault();
-          h.openShortcuts();
-        }
+        e.preventDefault();
+        h.openShortcuts();
         return;
       }
 

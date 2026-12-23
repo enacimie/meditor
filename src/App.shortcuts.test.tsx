@@ -416,6 +416,74 @@ describe("shortcuts that must not answer over a modal", () => {
     expect(document.querySelector(".shortcuts-overlay")).toBeTruthy();
   });
 
+  it("Ctrl+W and Ctrl+S do not answer over an open confirm", async () => {
+    // A dirty tab puts the unsaved-close question on screen. Behind its back
+    // Ctrl+W used to stack a second alertdialog — one Escape answered both —
+    // and Ctrl+S wrote the very buffer the question was about.
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "cli_files") return [];
+      if (cmd === "load_session") {
+        return {
+          docs: [
+            {
+              id: "modal-1",
+              name: "Saved",
+              path: "/work/saved.md",
+              content: "# saved",
+              dirty: false,
+              handle: "h-modal-1",
+            },
+          ],
+          activeId: "modal-1",
+          split: 50,
+        };
+      }
+      return null;
+    });
+    render(
+      <I18nProvider>
+        <App />
+      </I18nProvider>,
+    );
+    await waitFor(
+      () => expect(document.querySelector(".cm-editor")).toBeTruthy(),
+      { timeout: 8000 },
+    );
+    const view = EditorView.findFromDOM(document.querySelector<HTMLElement>(".cm-editor")!)!;
+    view.dispatch({ changes: { from: 0, insert: "typed" } });
+    await waitFor(() => expect(view.state.doc.toString()).toContain("typed"));
+    invokeMock.mockClear();
+
+    fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+    await waitFor(() =>
+      expect(document.querySelector('[role="alertdialog"]')).toBeTruthy(),
+    );
+
+    // A second Ctrl+W must not stack another dialog, nor close the tab.
+    fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1);
+    expect(tabNames()).toHaveLength(1);
+
+    // Nor may a save write behind the question's back.
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(invokeMock).not.toHaveBeenCalledWith("save_document", expect.anything());
+
+    // Escape answers the one question, and the tab is still there.
+    fireEvent.keyDown(document.querySelector('[role="alertdialog"]')!, {
+      key: "Escape",
+    });
+    await waitFor(() =>
+      expect(document.querySelector('[role="alertdialog"]')).toBeNull(),
+    );
+    expect(tabNames()).toHaveLength(1);
+  });
+
   it("leaves AltGr combinations to the keyboard layout", async () => {
     // AltGr arrives as Ctrl+Alt. On a Spanish layout it is the way to type
     // half the keyboard, so Ctrl+Alt+S belongs to the writer's next
