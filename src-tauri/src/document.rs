@@ -197,11 +197,33 @@ pub fn save_as(
     saved_document(&app, loc, location, content, &registry).map(Some)
 }
 
+/// The save-time conflict check: the fingerprint the buffer was last known
+/// to match, against the file as it is now, a syscall before the write.
+///
+/// The watch polls every three seconds; between its last look and a Ctrl+S
+/// another process can write the file, and without this check the save
+/// overwrites that edit silently. `CONFLICT` is a code, not prose: the
+/// frontend intercepts it and raises the same three-way dialog the watch
+/// raises, and it never reaches a notice as text.
+///
+/// A file that cannot be stat'ed (some Android content providers) cannot be
+/// checked, and a save without an expected fingerprint is the old contract.
+fn refuse_stale_save(
+    expected: Option<&DocumentStat>,
+    current: Option<&DocumentStat>,
+) -> Result<(), String> {
+    match (expected, current) {
+        (Some(expected), Some(current)) if expected != current => Err("CONFLICT".to_string()),
+        _ => Ok(()),
+    }
+}
+
 #[tauri::command]
 pub fn save_document(
     app: tauri::AppHandle,
     handle: String,
     content: String,
+    expected: Option<DocumentStat>,
     registry: tauri::State<'_, DocumentRegistry>,
     locale: Option<String>,
 ) -> Result<Option<DocumentStat>, String> {
@@ -209,6 +231,10 @@ pub fn save_document(
     let location = document_location(&registry, loc, &handle)?;
     if content.len() as u64 > MAX_FILE_BYTES {
         return Err(tf(loc, "file.contentTooLarge", &max_file_mib().to_string()));
+    }
+    if expected.is_some() {
+        let current = location_stat(&app, &location);
+        refuse_stale_save(expected.as_ref(), current.as_ref())?;
     }
     write_location(&app, loc, &location, content.as_bytes())?;
     /*
@@ -342,5 +368,35 @@ mod tests {
             kind_from_path(Path::new("paper.md")),
             DocumentKind::Markdown
         );
+    }
+
+    #[test]
+    fn a_save_expecting_an_older_fingerprint_is_refused_as_conflict() {
+        let expected = DocumentStat {
+            modified_ms: Some(1000),
+            size: Some(10),
+        };
+        let current = DocumentStat {
+            modified_ms: Some(2000),
+            size: Some(12),
+        };
+        assert_eq!(
+            refuse_stale_save(Some(&expected), Some(&current)),
+            Err("CONFLICT".to_string())
+        );
+        // The same fingerprint is the all-clear, and a size-only move counts
+        // as a move: either field alone detects an edit.
+        assert_eq!(refuse_stale_save(Some(&expected), Some(&expected)), Ok(()));
+        let size_only = DocumentStat {
+            modified_ms: Some(1000),
+            size: Some(11),
+        };
+        assert_eq!(
+            refuse_stale_save(Some(&expected), Some(&size_only)),
+            Err("CONFLICT".to_string())
+        );
+        // Nothing expected, or nothing to compare against: the old contract.
+        assert_eq!(refuse_stale_save(None, Some(&current)), Ok(()));
+        assert_eq!(refuse_stale_save(Some(&expected), None), Ok(()));
     }
 }

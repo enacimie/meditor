@@ -10,7 +10,28 @@
 //! here.
 
 use crate::locale::{parse_locale, t, tf};
+#[cfg(target_os = "windows")]
+use crate::location::write_atomic_bytes;
 use crate::location::{as_path, normalize_location, write_location, MAX_FILE_BYTES};
+
+#[cfg(any(
+    target_os = "linux",
+    target_os = "dragonfly",
+    target_os = "freebsd",
+    target_os = "netbsd",
+    target_os = "openbsd"
+))]
+thread_local! {
+    /// The WebKitGTK print in flight, on the thread that owns it.
+    ///
+    /// The 60-second wait gives up from another thread; the operation can
+    /// only be cancelled from the main thread, so it is kept here for the
+    /// cancellation to find. Left running, a timed-out print wrote its PDF
+    /// later, without the metadata and bookmarks the command adds after a
+    /// print it believes finished.
+    static GTK_PRINT: std::cell::RefCell<Option<webkit2gtk::PrintOperation>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 // Only the two branches that pick a destination file need this, and neither
 // is compiled on a platform without a PDF path. Left ungated it is an unused
@@ -388,7 +409,9 @@ pub async fn export_pdf(
         let paged = paged.unwrap_or(true);
         let params = crate::devtools_pdf::print_params(custom_page, paged, paper.as_deref());
         match webview2::print_through_devtools(&window, params).await {
-            Ok(pdf) => std::fs::write(&path, pdf).map_err(|e| e.to_string())?,
+            // Atomic like every other destination write: ENOSPC mid-write
+            // must not corrupt a PDF that was already there.
+            Ok(pdf) => write_atomic_bytes(loc, &path, &pdf)?,
             Err(reason) => {
                 eprintln!(
                     "the DevTools protocol did not print ({reason}); printing without bookmarks"
@@ -480,6 +503,7 @@ pub async fn export_pdf(
                 let operation = webkit2gtk::PrintOperation::new(&wv);
                 operation.set_print_settings(&print_settings);
                 operation.set_page_setup(&page_setup);
+                GTK_PRINT.with(|slot| *slot.borrow_mut() = Some(operation.clone()));
 
                 // `print()` is asynchronous: hold the operation until WebKitGTK
                 // emits `finished` or `failed`, then drop it to avoid cycles.
@@ -489,10 +513,16 @@ pub async fn export_pdf(
                 let failed_tx = result_tx.clone();
                 operation.connect_failed(move |_, err| {
                     keepalive_failed.borrow_mut().take();
+                    GTK_PRINT.with(|slot| {
+                        slot.borrow_mut().take();
+                    });
                     let _ = failed_tx.send(Err(err.to_string()));
                 });
                 operation.connect_finished(move |_| {
                     keepalive_finished.borrow_mut().take();
+                    GTK_PRINT.with(|slot| {
+                        slot.borrow_mut().take();
+                    });
                     let _ = result_tx.send(Ok(()));
                 });
                 operation.print();
@@ -504,7 +534,35 @@ pub async fn export_pdf(
         })
         .await
         .map_err(|error| tf(loc_clone, "pdf.waitFailed", &error.to_string()))?;
-        let result = completion.map_err(|_| t(loc, "pdf.timeout"))?;
+        let result = match completion {
+            Ok(result) => result,
+            Err(_) => {
+                // The wait gave up; the print must not outlive the command
+                // that started it. The cancel runs on the main thread, the
+                // only one allowed to touch the operation.
+                gtk::glib::MainContext::default().invoke(|| {
+                    GTK_PRINT.with(|slot| {
+                        if let Some(operation) = slot.borrow_mut().take() {
+                            // WebKitPrintOperation is a GtkPrintOperation in
+                            // the GObject hierarchy; the safe wrapper exposes
+                            // no cancel, so it goes through the one C call
+                            // that does, on the pointer it already is.
+                            use glib::translate::ToGlibPtr;
+                            let ptr = ToGlibPtr::<
+                                *mut webkit2gtk::ffi::WebKitPrintOperation,
+                            >::to_glib_none(&operation)
+                            .0;
+                            unsafe {
+                                gtk::ffi::gtk_print_operation_cancel(
+                                    ptr as *mut gtk::ffi::GtkPrintOperation,
+                                );
+                            }
+                        }
+                    });
+                });
+                return Err(t(loc, "pdf.timeout"));
+            }
+        };
         result?;
         let metadata = std::fs::metadata(&path).map_err(|e| e.to_string())?;
         if metadata.len() == 0 {

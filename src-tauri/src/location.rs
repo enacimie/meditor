@@ -216,17 +216,52 @@ pub(crate) fn write_atomic_bytes(
     if !parent.is_dir() {
         return Err(t(locale, "file.directoryMissing"));
     }
-    let mut temporary = path.to_path_buf();
     let extension = path
         .extension()
         .map(|extension| format!(".{}", extension.to_string_lossy()))
         .unwrap_or_default();
-    temporary.set_file_name(format!(
-        ".{}.tmp{}",
-        path.file_name().unwrap_or_default().to_string_lossy(),
-        extension
-    ));
-    std::fs::write(&temporary, content).map_err(|e| e.to_string())?;
+    /*
+     * create_new with an unguessable name, not a fixed `.name.tmp` written
+     * with fs::write: a local attacker who can write the document's directory
+     * could pre-plant that fixed name as a symlink and have the save overwrite
+     * its target, and two concurrent saves of one file raced on the same name.
+     * The pid and the handle counter make the name nobody can plant in advance;
+     * create_new refuses to follow a symlink that is there anyway.
+     */
+    let stem = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut attempts = 0;
+    let (mut file, temporary) = loop {
+        let mut candidate = path.to_path_buf();
+        candidate.set_file_name(format!(
+            ".{}.{}.{}.tmp{}",
+            stem,
+            std::process::id(),
+            NEXT_HANDLE.fetch_add(1, Ordering::Relaxed),
+            extension
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(opened) => break (opened, candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && attempts < 64 => {
+                // The counter already moved; the next name is a different one.
+                attempts += 1;
+                continue;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    {
+        use std::io::Write;
+        let written = file.write_all(content).and_then(|_| file.flush());
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error.to_string());
+        }
+    }
+    drop(file);
     #[cfg(target_os = "windows")]
     {
         if path.exists() {
@@ -328,6 +363,27 @@ mod tests {
         write_atomic(Locale::En, &path, "one").unwrap();
         write_atomic(Locale::En, &path, "two").unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn atomic_write_does_not_follow_a_planted_temp_symlink() {
+        // The old fixed `.name.tmp` name, pre-planted as a symlink by someone
+        // who can write the directory: fs::write would have followed it and
+        // overwritten its target with the document's bytes.
+        let root =
+            std::env::temp_dir().join(format!("meditor-symlink-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("document.md");
+        let victim = root.join("victim");
+        std::fs::write(&victim, "untouched").unwrap();
+        std::os::unix::fs::symlink(&victim, root.join(".document.md.tmp.md")).unwrap();
+
+        write_atomic(Locale::En, &path, "saved").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "saved");
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
         let _ = std::fs::remove_dir_all(root);
     }
 
