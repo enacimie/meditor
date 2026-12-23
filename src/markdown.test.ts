@@ -25,6 +25,23 @@ describe("renderMarkdown", () => {
     expect(html).toContain("note");
   });
 
+  it("las matemáticas salen renderizadas de verdad, no solo con el nombre de KaTeX", () => {
+    // El override fuerza katex 0.18 sobre markdown-it-texmath, cuyo peer
+    // declarado es dos majors menor. `toContain("katex")` pasaría aunque el
+    // render estuviera roto; esto comprueba la estructura expandida.
+    const html = renderMarkdown("$e^{i\\pi}+1=0$");
+    expect(html).toContain('class="katex"');
+    expect(html).toContain("katex-html");
+    expect(html).toContain("<annotation");
+    expect(html).toContain("e^{i\\pi}+1=0");
+    expect(html).toContain("π");
+  });
+
+  it("una fórmula inválida sale como error visible, no como excepción", () => {
+    const html = renderMarkdown("$\\frac{$");
+    expect(html).toContain("katex-error");
+  });
+
   it("resalta lenguajes comunes con el registro reducido", () => {
     const html = renderMarkdown("```typescript\nconst answer: number = 42;\n```");
     expect(html).toContain("language-typescript");

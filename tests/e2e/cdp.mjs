@@ -79,6 +79,9 @@ const CSP_LISTENER = `addEventListener("securitypolicyviolation", (event) => {
       source: event.sourceFile,
       line: event.lineNumber,
       sample: event.sample,
+      // The element the policy refused, for the violations whose sample is
+      // empty: an inline handler attribute names its element, not its code.
+      target: (event.target && event.target.outerHTML || "").slice(0, 160),
     }));
   } catch (_) {
     // The binding is gone once the page closes.
@@ -755,6 +758,14 @@ export class CdpSession {
       console.error(
         "[cdp] Content-Security-Policy violations: " + JSON.stringify(this.cspViolations),
       );
+      process.exitCode = 1;
+    }
+    // The same for page errors: a spec can pass its assertions while the page
+    // throws asynchronously, and eleven of them never looked. A spec that
+    // provokes errors on purpose empties this array after checking them, the
+    // way it does cspViolations — an unchecked error is a failed spec.
+    if (this.consoleErrors.length) {
+      console.error("[cdp] page errors: " + JSON.stringify(this.consoleErrors));
       process.exitCode = 1;
     }
     const finish = () => {

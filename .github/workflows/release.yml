@@ -95,9 +95,17 @@ jobs:
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "draft release id: $id"
 
+  # The whole CI, for the tagged commit. A tag can be pushed onto a commit no
+  # push or pull request ever carried through the checks — `unstable` accepts
+  # direct commits, and a tag is one command — and the builds below used to
+  # start regardless. Nothing ships that has not passed what any merge passes.
+  gate:
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/ci.yml
+
   build:
     if: startsWith(github.ref, 'refs/tags/')
-    needs: create-release
+    needs: [create-release, gate]
     timeout-minutes: 120
     strategy:
       fail-fast: false

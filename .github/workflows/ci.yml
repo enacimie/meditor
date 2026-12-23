@@ -11,6 +11,9 @@ on:
   # PR based on another PR's branch) must still be validated. With
   # `branches: [main]` those PRs silently ran no checks at all.
   pull_request:
+  # The release workflow calls this for the tagged commit: a tag pushed onto a
+  # commit CI never saw must not build and ship unchecked.
+  workflow_call:
 
 permissions:
   contents: read
