@@ -8,7 +8,7 @@ import {
   operationErrorPrefix,
 } from "../fileOperations";
 import type { createOperationLock } from "./operationLock";
-import type { createWriters } from "./writers";
+import { ConflictOnSaveError, type createWriters } from "./writers";
 
 type Siblings = ReturnType<typeof createOperationLock> &
   Pick<ReturnType<typeof createWriters>, "adoptOwnWrite" | "writeFileOrdered">;
@@ -153,6 +153,8 @@ export function createFileCommands(
           return;
         }
       }
+      const id = target.id;
+      const snapshot = docsRef.current.find((d) => d.id === id)?.content ?? target.content;
       const content = await backend.readDocument(handle, lang);
       /*
        * The fingerprint too, and before the buffer is replaced.
@@ -165,9 +167,32 @@ export function createFileCommands(
        * for.
        */
       const stat = await backend.documentStat(handle, lang);
+      /*
+       * The editor is interactive again while the disk is read, and keystrokes
+       * that land in that window must not be erased by the install. The watch
+       * guards its own reloads the same way; `dirty` is not part of the test
+       * here — the writer has just confirmed discarding unsaved work, so a
+       * dirty buffer is the expected state, and only changed content says the
+       * snapshot this reload was agreed against is gone.
+       */
+      const live = docsRef.current.find((d) => d.id === id);
+      if (!live || live.content !== snapshot) {
+        // Drop the fingerprint rather than adopt it: the next tick has to
+        // re-classify against the buffer as it is now, not believe the disk
+        // matched one it no longer does.
+        statsRef.current.delete(handle);
+        showNotice(t("op.cancelled"), "info");
+        return;
+      }
       if (stat) statsRef.current.set(handle, stat);
-      const id = target.id;
-      setDocs((prev) => prev.map((d) => (d.id === id ? { ...d, content, dirty: false } : d)));
+      setDocs((prev) => {
+        const current = prev.find((d) => d.id === id);
+        if (!current || current.content !== snapshot) {
+          statsRef.current.delete(handle);
+          return prev;
+        }
+        return prev.map((d) => (d.id === id ? { ...d, content, dirty: false } : d));
+      });
       showNotice(t("op.reloaded", target.name), "success");
     } catch (error) {
       showNotice(operationNoticeError(t, "reload"), "error", 0);
@@ -199,15 +224,16 @@ export function createFileCommands(
     }
   }
 
-  async function saveAs(targetId?: string) {
+  /** True when the file was written; false on cancel, refusal or error. */
+  async function saveAs(targetId?: string): Promise<boolean> {
     // Same lock as save(): while the conflict dialog is up, the only route
     // to a write is the dialog's own "Save As", which clears the lock first.
-    if (conflictBusyRef.current) return;
+    if (conflictBusyRef.current) return false;
     // The conflict dialog routes a background tab here, so the target is
     // resolved by id when given; the menu and Ctrl+Shift+S keep saving the
     // active document.
     const target = targetId ? docsRef.current.find((d) => d.id === targetId) : active;
-    if (!target || !beginOperation("saveAs")) return;
+    if (!target || !beginOperation("saveAs")) return false;
     const documentId = target.id;
     const savedContent = target.content;
     const ext =
@@ -218,7 +244,7 @@ export function createFileCommands(
       const savedPayload = await backend.saveAs(savedContent, defaultName, lang);
       if (!savedPayload) {
         showNotice(t("op.cancelled"), "info");
-        return;
+        return false;
       }
       const saved = normalizeDoc(savedPayload);
       /*
@@ -253,9 +279,11 @@ export function createFileCommands(
         ),
       );
       showNotice(operationNoticeDone(t, "saveAs"), "success");
+      return true;
     } catch (e) {
       showNotice(operationNoticeError(t, "saveAs"), "error", 0);
       await showNativeAlert(operationErrorPrefix(t, "saveAs") + String(e), lang);
+      return false;
     } finally {
       endOperation("saveAs");
     }
@@ -277,7 +305,11 @@ export function createFileCommands(
     if (!beginOperation("save")) return;
     try {
       const savedContent = active.content;
-      await writeFileOrdered(active.handle, savedContent);
+      await writeFileOrdered(
+        active.handle,
+        savedContent,
+        statsRef.current.get(active.handle) ?? undefined,
+      );
       refreshRecentAfterSave(active.path);
       const id = active.id;
       setDocs((prev) =>
@@ -287,6 +319,9 @@ export function createFileCommands(
       );
       showNotice(operationNoticeDone(t, "save"), "success");
     } catch (e) {
+      // The conflict dialog is the feedback; a notice over it would be a
+      // second answer to the same question.
+      if (e instanceof ConflictOnSaveError) return;
       showNotice(operationNoticeError(t, "save"), "error", 0);
       await showNativeAlert(operationErrorPrefix(t, "save") + String(e), lang);
     } finally {

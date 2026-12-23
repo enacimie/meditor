@@ -66,6 +66,7 @@ export type AppScope = {
   closeTRef: RefObject<TranslationFn>;
   closeLangRef: RefObject<Language>;
   conflictBusyRef: RefObject<boolean>;
+  conflictRequestRef: RefObject<ConflictRequest | null>;
   watchInflightRef: RefObject<boolean>;
   confirmBusyRef: RefObject<boolean>;
   closedTabsRef: RefObject<Doc[]>;

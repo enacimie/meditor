@@ -104,7 +104,15 @@ const ConflictDialog = memo(function ConflictDialog({
           <button
             type="button"
             className="confirm-btn confirm-btn--primary"
-            onClick={() => requestClose(onSaveAs)}
+            /*
+             * Not requestClose: the question is only answered when a file is
+             * actually written elsewhere. Starting the exit here left the
+             * dialog mounted but `closing` when the picker was cancelled —
+             * invisible, and deaf to every later click, with the conflict
+             * still unresolved underneath. The parent unmounts it on success;
+             * on cancel it is still the live question it never stopped being.
+             */
+            onClick={() => onSaveAs()}
           >
             {saveAsLabel}
           </button>

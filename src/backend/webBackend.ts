@@ -40,6 +40,7 @@ export interface FsFileHandleLike {
   name: string;
   getFile(): Promise<WebFileLike>;
   createWritable?(): Promise<WritableLike>;
+  isSameEntry?(other: FsFileHandleLike): Promise<boolean>;
 }
 
 type PickerOptions = {
@@ -70,6 +71,28 @@ function registerHandle(handle: FsFileHandleLike): string {
   nextHandleId += 1;
   handles.set(id, handle);
   return id;
+}
+
+/**
+ * The handle for a file this run already holds, or a new one.
+ *
+ * A browser path is a bare name, so the handle is the only identity a web
+ * document has: opening the same file twice must reuse its handle for the
+ * dedupe upstream to see one file, and two files sharing a name must keep
+ * two. `isSameEntry` is the API that tells them apart; where it is missing,
+ * a new handle is the honest answer — no identity is claimed.
+ */
+async function registerOrReuseHandle(handle: FsFileHandleLike): Promise<string> {
+  if (typeof handle.isSameEntry === "function") {
+    for (const [id, existing] of handles) {
+      try {
+        if (await handle.isSameEntry(existing)) return id;
+      } catch {
+        // A handle whose entry is gone cannot be compared; keep looking.
+      }
+    }
+  }
+  return registerHandle(handle);
 }
 
 function kindFromName(name: string): DocKind {
@@ -128,7 +151,7 @@ async function documentFromFile(
     // than reading the file again on its first tick.
     stat: { modifiedMs: file.lastModified, size: file.size },
   };
-  if (handle) doc.handle = registerHandle(handle);
+  if (handle) doc.handle = await registerOrReuseHandle(handle);
   return doc;
 }
 
@@ -174,7 +197,12 @@ function pickViaInput(): Promise<File[]> {
     input.addEventListener("change", () =>
       finish(input.files ? Array.from(input.files) : []),
     );
-    // A cancelled picker fires no change event; catch the focus that follows.
+    // Modern browsers tell the input itself when the picker was dismissed;
+    // where they do, the lock is released at once rather than on the focus
+    // heuristic below, which a picker that never blurred the window would
+    // leave holding the open lock forever.
+    input.addEventListener("cancel", () => finish([]));
+    // Older browsers fire no cancel: catch the focus that follows instead.
     window.addEventListener("focus", () => window.setTimeout(() => finish([]), 300), {
       once: true,
     });
@@ -296,16 +324,31 @@ export const webBackend: Backend = {
     }
   },
 
-  async saveDocument(handle, content, locale) {
+  async saveDocument(handle, content, locale, expected) {
     const target = handles.get(handle);
     if (!target) {
       throw new Error(message(locale, "file.documentUnavailable"));
     }
     guardSize(content.length, locale);
+    if (expected) {
+      const file = await target.getFile();
+      if (
+        file.lastModified !== expected.modifiedMs ||
+        file.size !== expected.size
+      ) {
+        throw new Error("CONFLICT");
+      }
+    }
     await writeThrough(target, content);
-    // The same file, read straight back. A browser handle has no cheaper
-    // fingerprint than the File it hands out.
+    /*
+     * One File snapshot: its bytes and its fingerprint come from the same
+     * getFile, so a match proves the fingerprint is of what we wrote. A
+     * mismatch means another process wrote between our write and this read —
+     * null says "cannot vouch", and the caller that knows the bytes it wrote
+     * leaves the fingerprint to the watch rather than adopt a stranger's.
+     */
     const file = await target.getFile();
+    if ((await file.text()) !== content) return null;
     return { modifiedMs: file.lastModified, size: file.size };
   },
 
@@ -335,8 +378,10 @@ export const webBackend: Backend = {
         path: handle.name || defaultName,
         content,
         dirty: false,
-        handle: registerHandle(handle),
-        kind: kindFromName(defaultName),
+        handle: await registerOrReuseHandle(handle),
+        // The name the picker settled on, not the suggestion: changing the
+        // extension in the dialog changes what the document is.
+        kind: kindFromName(handle.name || defaultName),
       };
     } catch (error) {
       if (isAbort(error)) return null;

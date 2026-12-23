@@ -190,8 +190,16 @@ export function useExternalChangeWatch(
     stat: DocumentStat,
     diskContent: string,
   ) {
-    statsRef.current.set(handle, stat);
     const snapshot = doc.content;
+    // The same guard as below, read synchronously: the notice must not say
+    // "reloaded" over a buffer the updater is about to leave alone. Keystrokes
+    // are discrete events and commit before this continuation runs, so the
+    // ref already holds them; the updater keeps the backstop for the rest.
+    const live = docsRef.current.find((d) => d.id === doc.id);
+    if (!live || live.content !== snapshot || live.dirty) {
+      return;
+    }
+    statsRef.current.set(handle, stat);
     setDocs((prev) => {
       const current = prev.find((d) => d.id === doc.id);
       if (!current || current.content !== snapshot || current.dirty) {

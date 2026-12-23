@@ -101,11 +101,17 @@ export function useConfirmRequest(nudgeAutosave: () => void) {
 /** The tab rename on screen, and the call that asks for one. */
 export function useRenameRequest() {
   const [renameRequest, setRenameRequest] = useState<RenameRequest | null>(null);
+  const pendingRenameRef = useRef<((name: string | null) => void) | null>(null);
 
   // In-window rename dialog (replaces the native window.prompt).
   const renameDialog = useCallback(
     (id: string, name: string): Promise<string | null> => {
       return new Promise((resolve) => {
+        // The same supersede confirmDialog does: a second ask before the
+        // first is answered must not orphan the first caller's promise.
+        // Null is the cancel answer, and its caller already handles it.
+        pendingRenameRef.current?.(null);
+        pendingRenameRef.current = resolve;
         setRenameRequest({ id, name, resolve });
       });
     },

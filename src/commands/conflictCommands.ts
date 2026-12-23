@@ -13,6 +13,7 @@ export function createConflictCommands(
     | "setConflictRequest"
     | "setDocs"
     | "conflictBusyRef"
+    | "conflictRequestRef"
     | "busyOperationRef"
     | "nudgeAutosave"
   >,
@@ -23,6 +24,7 @@ export function createConflictCommands(
     setConflictRequest,
     setDocs,
     conflictBusyRef,
+    conflictRequestRef,
     busyOperationRef,
     nudgeAutosave,
   } = scope;
@@ -47,22 +49,37 @@ export function createConflictCommands(
     nudgeAutosave();
   }
 
-  function resolveConflictSaveAs() {
+  async function resolveConflictSaveAs() {
     const req = conflictRequest;
     if (!req) return;
     /*
-     * The lock before the dismissal.
+     * The lock before the picker, the dismissal only after it answers.
      *
-     * `saveAs` declines in silence while another operation holds it, and
-     * this used to clear the dialog first -- so the reader's choice
-     * vanished with their buffer unwritten and nothing on screen saying
-     * so. Leaving the question up is the honest answer: it can be given
-     * again once whatever is in the way has finished.
+     * `saveAs` declines in silence while another operation holds it, so the
+     * conflict lock is released for its own check — but the question stays on
+     * screen until the file is actually written. Cancelling the picker used to
+     * dismiss the dialog first, and then `endOperation` nudged autosave into
+     * overwriting the very external edit the question was about: the watch had
+     * adopted that fingerprint up front, so nothing ever asked again. Cancel
+     * is not an answer; the conflict is still there, and so is the dialog.
+     *
+     * While the picker is up the operation lock blocks autosave and the watch,
+     * so releasing the conflict lock opens no window onto the file.
      */
     if (isOperationBusy(busyOperationRef)) return;
     conflictBusyRef.current = false;
-    setConflictRequest(null);
-    void saveAs(req.id);
+    const saved = await saveAs(req.id);
+    if (saved) {
+      conflictBusyRef.current = false;
+      setConflictRequest(null);
+      return;
+    }
+    // The question may have been answered while the picker was up (Reload or
+    // Keep); re-locking a conflict nobody is asking about would block autosave
+    // and the watch forever. Only the still-pending one is restored.
+    if (conflictRequestRef.current?.id === req.id) {
+      conflictBusyRef.current = true;
+    }
   }
 
   return { resolveConflictReload, resolveConflictKeep, resolveConflictSaveAs };

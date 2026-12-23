@@ -200,9 +200,13 @@ async function enableAutosave() {
     await vi.advanceTimersByTimeAsync(50);
   });
   await act(async () => {
-    fireEvent.keyDown(window, { key: "Escape" });
+    // On the panel, not the window: the dialog's Escape listener lives on
+    // the document, and an event dispatched at the window never bubbles
+    // through it. Fired at the window this silently left the dialog open.
+    fireEvent.keyDown(document.querySelector(".prefs-overlay")!, { key: "Escape" });
     await vi.advanceTimersByTimeAsync(300);
   });
+  expect(document.querySelector(".prefs-overlay"), "preferences closed").toBeNull();
   h.writes.length = 0;
 }
 

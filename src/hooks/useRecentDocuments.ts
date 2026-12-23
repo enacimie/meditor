@@ -29,11 +29,16 @@ export function useRecentDocuments() {
    * otherwise ask: whether the document somebody just clicked is still there.
    * The state is a render behind at that point and cannot be consulted.
    */
+  const refreshSeqRef = useRef(0);
   const refreshRecent = useCallback(async (): Promise<RecentEntry[]> => {
+    const seq = ++refreshSeqRef.current;
     try {
       // Whatever comes back, the list this holds is a list. A save consults
       // it, and a save must not be able to fail over the menu's bookkeeping.
       const entries = (await backend.recentFiles()) ?? [];
+      // Two refreshes can settle out of order — a save and an open, say —
+      // and the menu is clicked by position: only the latest ask may answer.
+      if (seq !== refreshSeqRef.current) return entries;
       recentRef.current = entries;
       setRecent(entries);
       return entries;
@@ -41,6 +46,7 @@ export function useRecentDocuments() {
       // A menu section that fails to load is not worth interrupting anyone
       // over; the rest of the menu still works.
       console.error("could not read the recent documents:", error);
+      if (seq !== refreshSeqRef.current) return [];
       recentRef.current = [];
       setRecent([]);
       return [];

@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import type { AppScope } from "../appScope";
 import { backend } from "../backend";
-import { makeDoc, newId, normalizeDoc, seedWatchBaselines } from "../documentUtils";
+import { makeDoc, newId, normalizeDoc, sameFile, seedWatchBaselines } from "../documentUtils";
 import { SAMPLE } from "../sample";
 import type { Doc } from "../types";
 
@@ -50,7 +50,7 @@ export function useSessionRestore(
       }
       let cliActive = "";
       for (const incoming of cliDocs) {
-        const ex = base.find((d) => d.path === incoming.path);
+        const ex = base.find((d) => sameFile(d, incoming));
         if (ex) {
           if (!cliActive) cliActive = ex.id;
           continue;

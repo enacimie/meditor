@@ -96,10 +96,23 @@ export type Backend = {
    * it: between a write and a separate `documentStat` another process can
    * write the same file, and adopting *that* fingerprint would leave the
    * watcher believing the disk matched a buffer it no longer does — quietly,
-   * and until the file moves again. A backend that cannot answer says `null`,
-   * and the caller falls back to asking.
+   * and until the file moves again. A backend that cannot vouch for the
+   * fingerprint says `null`; a caller that knows the bytes it wrote then
+   * adopts nothing and lets the watch classify, and only a caller with no
+   * bytes to compare (Save As) falls back to asking.
    */
-  saveDocument(handle: string, content: string, locale: string): Promise<DocumentStat>;
+  /**
+   * `expected` is the fingerprint the buffer was last known to match. When it
+   * is given and the file has moved since, the write is refused with the
+   * sentinel error `"CONFLICT"` — a code the caller intercepts to raise the
+   * three-way dialog, never prose for a notice. Without it, the old contract.
+   */
+  saveDocument(
+    handle: string,
+    content: string,
+    locale: string,
+    expected?: DocumentStat,
+  ): Promise<DocumentStat>;
   /** Native picker; null when cancelled. */
   saveAs(
     content: string,

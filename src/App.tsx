@@ -132,6 +132,8 @@ export default function App() {
   const statsRef = useRef<Map<string, DocumentStat>>(new Map());
   const watchInflightRef = useRef(false);
   const conflictBusyRef = useRef(false);
+  const conflictRequestRef = useRef<ConflictRequest | null>(null);
+  conflictRequestRef.current = conflictRequest;
   const { autosaveNudge, nudgeAutosave } = useAutosaveNudge();
   const active = docs.find((d) => d.id === activeId) ?? docs[0];
   activeIdRef.current = activeId;
@@ -212,6 +214,7 @@ export default function App() {
     closeTRef,
     closeLangRef,
     conflictBusyRef,
+    conflictRequestRef,
     watchInflightRef,
     confirmBusyRef,
     closedTabsRef,

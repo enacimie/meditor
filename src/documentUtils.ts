@@ -55,6 +55,24 @@ export function newId(): string {
  * of them is using. Required rather than optional: getting it wrong produces
  * two tabs called the same thing.
  */
+/**
+ * Whether two documents name the same file.
+ *
+ * A shared handle is the same file. Paths compare only when both are real
+ * paths — absolute, or a `content://` URI. The web backend's path is the bare
+ * file name, which is a display value and not an identity: two different files
+ * can share one, and comparing those would quietly activate the wrong tab.
+ */
+export function sameFile(
+  a: Pick<Doc, "handle" | "path">,
+  b: Pick<Doc, "handle" | "path">,
+): boolean {
+  if (a.handle != null && a.handle === b.handle) return true;
+  if (a.path === null || b.path === null) return false;
+  if (!/[/\\]/.test(a.path) || !/[/\\]/.test(b.path)) return false;
+  return a.path === b.path;
+}
+
 export function makeDoc(
   content: string,
   existing: Doc[],

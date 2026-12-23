@@ -11,12 +11,15 @@
  * whole, so unsaved work is gone — and it may never do that without asking.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from "vitest";
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor, act } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import { I18nProvider } from "./i18n/I18nProvider";
 import App from "./App";
 
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
+  /** The window close guard's handler, captured from the mock below. */
+  closeHandler: null as ((e: { preventDefault: () => void }) => Promise<void>) | null,
   /** What the file says now, which is not what the buffer says. */
   disk: "the file as it is now",
   stat: { modifiedMs: 9000, size: 21 },
@@ -33,7 +36,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
-  getCurrentWindow: () => ({ onCloseRequested: () => Promise.resolve(() => {}) }),
+  getCurrentWindow: () => ({
+    onCloseRequested: (fn: (e: { preventDefault: () => void }) => Promise<void>) => {
+      h.closeHandler = fn;
+      return Promise.resolve(() => {});
+    },
+  }),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
@@ -248,16 +256,25 @@ describe("reloading from disk", () => {
      * that lock dies quietly: autosave, the external-change watch, Ctrl+S,
      * Ctrl+O, Ctrl+E, closing a tab.
      *
-     * Ctrl+Q is the sequence from the report, and it is one keystroke: the
-     * shortcut asks nothing about a question already being on screen.
+     * Ctrl+Q was the sequence from the report; the keyboard now belongs to
+     * the modal and the shortcut no longer reaches the command while a
+     * question is up. The window close request still does — the OS sends it
+     * whatever is on screen — so it is the overlap this pins, through the
+     * same requestQuit the shortcut used.
      */
     h.dirty = true;
     await mountApp();
     await reload();
     await screen.findByText(/unsaved changes/i);
 
-    // Quit, on top of the question the reload is waiting on.
-    fireEvent.keyDown(window, { key: "q", ctrlKey: true });
+    // A close request, on top of the question the reload is waiting on.
+    expect(h.closeHandler, "the close guard registered").toBeTruthy();
+    await act(async () => {
+      // Not awaited: the quit flow waits on its own question, which is
+      // answered below. Let the supersede settle, then look for the question.
+      void h.closeHandler!({ preventDefault: () => {} });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     await screen.findByText(/unsaved documents/i);
 
     fireEvent.click(screen.getByRole("button", { name: "No" }));
@@ -277,6 +294,48 @@ describe("reloading from disk", () => {
         h.invoke.mock.calls.filter(([cmd]) => cmd === "save_document").length,
         "the file lock was never released",
       ).toBeGreaterThan(0),
+    );
+  });
+
+  it("keeps keystrokes that land while the disk is being read", async () => {
+    /*
+     * The editor is interactive again the moment the question is answered,
+     * and two awaits pass before the disk content is installed. Typing in
+     * that window used to be erased by the install — the watch guards its
+     * own reloads against exactly this, and the command did not.
+     */
+    h.dirty = true;
+    let resolveRead: (value: string) => void = () => {};
+    const inner = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "read_document") {
+        return new Promise<string>((resolve) => {
+          resolveRead = resolve;
+        });
+      }
+      return inner(cmd, args);
+    });
+    await mountApp();
+    await reload();
+    await screen.findByText(/unsaved changes/i);
+    fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+    await waitFor(() =>
+      expect(h.invoke.mock.calls.some(([cmd]) => cmd === "read_document")).toBe(true),
+    );
+
+    const view = EditorView.findFromDOM(document.querySelector(".cm-editor") as HTMLElement);
+    expect(view).toBeTruthy();
+    act(() => {
+      view!.dispatch({ changes: { from: view!.state.doc.length, insert: " + typed mid-read" } });
+    });
+    resolveRead(h.disk);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    expect(editorText()).toContain("typed mid-read");
+    expect(editorText(), "the disk must not erase the keystrokes").not.toContain(
+      "the file as it is now",
     );
   });
 

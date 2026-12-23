@@ -420,10 +420,10 @@ describe("external file changes", () => {
     /*
      * The other half of the same hazard, and the one that loses work.
      *
-     * Some shortcuts still run while the conflict is on screen (Ctrl+S no
-     * longer does — the question about the file comes first, and "does not
-     * let Ctrl+S answer" pins that): Ctrl+O or an export take the file lock
-     * with the three buttons still there to be pressed. "Save as..." used to
+     * An operation can hold the file lock with the three buttons still there
+     * to be pressed (the keyboard belongs to the modal now, but a command
+     * reached another way — a click jsdom delivers, an operation started in
+     * the beat before the dialog mounted — still can). "Save as..." used to
      * dismiss the dialog and then call `saveAs`, which declines in silence
      * when the lock is held -- so the reader picked the one answer that
      * protects their buffer, watched the question disappear, and got nothing
@@ -446,19 +446,24 @@ describe("external file changes", () => {
     await tick();
     expect(conflictDialog()).toBeTruthy();
 
-    // Ctrl+O with the picker hung: the lock is taken and never given back.
+    // An open with the picker hung: the lock is taken and never given back.
+    // Driven through the toolbar button, not Ctrl+O: the keyboard now belongs
+    // to the modal and the shortcut no longer reaches the command while the
+    // question is up. What this pins is the command-layer guard, which any
+    // lock holder still exercises — jsdom delivers the click regardless of
+    // the overlay that would cover the button in a real window.
     const inner = h.invoke.getMockImplementation()!;
     h.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === "open_files") return new Promise(() => {});
       return inner(cmd, args);
     });
     await act(async () => {
-      fireEvent.keyDown(window, { key: "o", ctrlKey: true });
+      fireEvent.click(screen.getByRole("button", { name: /open files/i }));
       await vi.advanceTimersByTimeAsync(50);
     });
     expect(
       h.invoke.mock.calls.filter(([cmd]) => cmd === "open_files").length,
-      "the shortcut has to reach the backend, or the lock is not held and",
+      "the open has to reach the backend, or the lock is not held and",
     ).toBeGreaterThan(0);
 
     vi.mocked(h.invoke).mockClear();
@@ -472,6 +477,89 @@ describe("external file changes", () => {
       conflictDialog(),
       "so the question stays up, to be answered again when it can be obeyed",
     ).toBeTruthy();
+  });
+
+  it("Ctrl+S over a file that moved since the last poll asks instead of overwriting", async () => {
+    /*
+     * The window polling cannot close: between the watch's last look and a
+     * Ctrl+S another process can write the file. The save carries the
+     * fingerprint the buffer was last known to match, and the backend refuses
+     * a stale one with the CONFLICT sentinel — the same three-way question,
+     * raised by the write itself, with nothing overwritten.
+     */
+    h.dirty = true;
+    h.disk = "my edit";
+    await mountApp();
+
+    h.stat = { modifiedMs: 2000, size: 12 };
+    h.disk = "their edit";
+
+    const writes: string[] = [];
+    const inner = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "save_document") {
+        const expected = args?.expected as { modifiedMs?: number; size?: number } | undefined;
+        if (
+          expected &&
+          (expected.modifiedMs !== h.stat.modifiedMs || expected.size !== h.stat.size)
+        ) {
+          throw "CONFLICT";
+        }
+        writes.push(String(args?.content ?? ""));
+        return h.stat;
+      }
+      return inner(cmd, args);
+    });
+
+    fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+
+    expect(conflictDialog(), "the write itself raises the question").toBeTruthy();
+    expect(writes, "nothing was overwritten").toEqual([]);
+    expect(editorText()).toContain("my edit");
+  });
+
+  it("cancelling the Save As picker leaves the conflict up and writes nothing", async () => {
+    /*
+     * Cancel is not an answer. The watch adopted the external fingerprint
+     * before asking, so dismissing the dialog on cancel left baseline == disk
+     * and `endOperation`'s autosave nudge overwrote the very edit the question
+     * was about — quietly, with nothing ever asking again. The question stays
+     * on screen until a file is actually written elsewhere.
+     */
+    h.dirty = true;
+    h.disk = "my edit";
+    await mountApp();
+
+    h.stat = { modifiedMs: 2000, size: 12 };
+    h.disk = "their edit";
+    await tick();
+    expect(conflictDialog()).toBeTruthy();
+
+    const inner = h.invoke.getMockImplementation()!;
+    h.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) =>
+      cmd === "save_as" ? null : inner(cmd, args),
+    );
+    vi.mocked(h.invoke).mockClear();
+    await clickDialogButton("Save as…");
+
+    expect(
+      h.invoke.mock.calls.some(([cmd]) => cmd === "save_as"),
+      "the picker was asked",
+    ).toBe(true);
+    expect(conflictDialog(), "the question is still unanswered").toBeTruthy();
+    expect(editorText()).toContain("my edit");
+
+    // No write behind the still-open question, however long the clock runs.
+    await advance(10000);
+    expect(h.invoke.mock.calls.filter(([cmd]) => cmd === "save_document")).toEqual([]);
+
+    // And the dialog is not stuck: answering it afterwards still works.
+    await clickDialogButton("Keep mine");
+    expect(conflictDialog()).toBeNull();
+    expect(editorText()).toContain("my edit");
   });
 
   it("does not raise a conflict on top of an operation that started later", async () => {

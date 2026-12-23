@@ -9,23 +9,31 @@ function fakeHandle(file: {
   name: string;
   content: string;
   lastModified?: number;
-  size?: number;
+  /** What the file says after a write closes — an external writer, if set. */
+  externalWrite?: string;
 }): { handle: FsFileHandleLike; written: string[] } {
   const written: string[] = [];
+  let content = file.content;
+  let lastModified = file.lastModified ?? 1000;
   const handle: FsFileHandleLike = {
     kind: "file",
     name: file.name,
     getFile: async () => ({
       name: file.name,
-      text: async () => file.content,
-      lastModified: file.lastModified ?? 1000,
-      size: file.size ?? file.content.length,
+      text: async () => content,
+      lastModified,
+      size: content.length,
     }),
     createWritable: async () => ({
       write: async (data) => {
         written.push(String(data));
       },
-      close: async () => undefined,
+      close: async () => {
+        // A real handle's file reflects the write once it closes; the
+        // externalWrite hook stands for another process landing after it.
+        content = file.externalWrite ?? written[written.length - 1] ?? content;
+        lastModified += 1;
+      },
     }),
   };
   return { handle, written };
@@ -138,7 +146,7 @@ describe("webBackend files without the File System Access API", () => {
 
 describe("webBackend files with the File System Access API", () => {
   it("keeps a live handle: save writes in place, watcher can stat and read", async () => {
-    const { handle, written } = fakeHandle({ name: "live.md", content: "", size: 8 });
+    const { handle, written } = fakeHandle({ name: "live.md", content: "" });
     // fsaAvailable() probes the open picker; a browser with FSA has both.
     (window as PickerWindow).showOpenFilePicker = vi.fn();
     (window as PickerWindow).showSaveFilePicker = vi.fn(async () => handle);
@@ -147,19 +155,74 @@ describe("webBackend files with the File System Access API", () => {
     expect(written).toEqual(["# live"]);
     expect(saved!.handle).toMatch(/^web-/);
 
-    await webBackend.saveDocument(saved!.handle!, "# edited", "en");
+    const stat = await webBackend.saveDocument(saved!.handle!, "# edited", "en");
     expect(written).toEqual(["# live", "# edited"]);
+    // The fingerprint comes back vouched: the bytes read straight after the
+    // write are the bytes written, from the same File snapshot.
+    expect(stat).toEqual({ modifiedMs: 1002, size: "# edited".length });
 
-    const stat = await webBackend.documentStat(saved!.handle!, "en");
-    expect(stat).toEqual({ modifiedMs: 1000, size: 8 });
-
-    expect(await webBackend.readDocument(saved!.handle!, "en")).toBe("");
+    expect(await webBackend.documentStat(saved!.handle!, "en")).toEqual(stat);
+    expect(await webBackend.readDocument(saved!.handle!, "en")).toBe("# edited");
 
     // The picker's cancel is not an error.
     (window as PickerWindow).showSaveFilePicker = vi.fn(async () => {
       throw new DOMException("cancelled", "AbortError");
     });
     expect(await webBackend.saveAs("y", "y.md", "en")).toBeNull();
+  });
+
+  it("cannot vouch for the fingerprint when another write lands after ours", async () => {
+    // The contract's whole point: a fingerprint fetched after the write could
+    // be a stranger's. The web backend reads the bytes back from the same File
+    // snapshot and refuses to vouch when they are not what it wrote.
+    const { handle } = fakeHandle({
+      name: "race.md",
+      content: "v1",
+      externalWrite: "their edit",
+    });
+    (window as PickerWindow).showOpenFilePicker = vi.fn();
+    (window as PickerWindow).showSaveFilePicker = vi.fn(async () => handle);
+    const saved = await webBackend.saveAs("mine", "race.md", "en");
+
+    expect(await webBackend.saveDocument(saved!.handle!, "mine", "en")).toBeNull();
+  });
+
+  it("the same entry opened twice keeps one handle; two files sharing a name keep two", async () => {
+    const a1 = fakeHandle({ name: "notes.md", content: "a" });
+    const a2 = fakeHandle({ name: "notes.md", content: "a" });
+    const b = fakeHandle({ name: "notes.md", content: "b" });
+    const same = (x: FsFileHandleLike, y: FsFileHandleLike) =>
+      Promise.resolve(
+        (x === a1.handle && y === a2.handle) ||
+          (x === a2.handle && y === a1.handle) ||
+          x === y,
+      );
+    a1.handle.isSameEntry = (other) => same(a1.handle, other);
+    a2.handle.isSameEntry = (other) => same(a2.handle, other);
+    b.handle.isSameEntry = (other) => same(b.handle, other);
+    (window as PickerWindow).showOpenFilePicker = vi
+      .fn()
+      .mockResolvedValueOnce([a1.handle])
+      .mockResolvedValueOnce([a2.handle])
+      .mockResolvedValueOnce([b.handle]);
+
+    const first = await webBackend.openFiles("en");
+    const again = await webBackend.openFiles("en");
+    const other = await webBackend.openFiles("en");
+
+    expect(again[0].handle, "one file, one handle").toBe(first[0].handle);
+    expect(other[0].handle, "a different file is a different handle").not.toBe(first[0].handle);
+    expect(other[0].name).toBe("notes.md");
+  });
+
+  it("save-as takes the kind from the name the picker settled on", async () => {
+    const { handle } = fakeHandle({ name: "deck.typ", content: "= slide" });
+    (window as PickerWindow).showOpenFilePicker = vi.fn();
+    (window as PickerWindow).showSaveFilePicker = vi.fn(async () => handle);
+
+    const saved = await webBackend.saveAs("= slide", "doc.md", "en");
+    expect(saved!.kind).toBe("typst");
+    expect(saved!.name).toBe("deck.typ");
   });
 
   it("open returns [] when the picker is cancelled or unavailable", async () => {

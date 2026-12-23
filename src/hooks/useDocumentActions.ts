@@ -1,5 +1,5 @@
 import { useCallback, useRef, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { makeDoc, newId, normalizeDoc, seedWatchBaselines } from "../documentUtils";
+import { makeDoc, newId, normalizeDoc, sameFile, seedWatchBaselines } from "../documentUtils";
 import type { DocumentStat } from "../externalChange";
 import { isOperationBusy, type FileOperation } from "../fileOperations";
 import { TYPST_SAMPLE, LATEX_SAMPLE, MARP_SAMPLE } from "../sample";
@@ -34,7 +34,7 @@ export function useDocumentActions({
     const next = [...docsRef.current];
     let activateId = "";
     for (const incomingDoc of incoming) {
-      const ex = next.find((d) => d.path === incomingDoc.path);
+      const ex = next.find((d) => sameFile(d, incomingDoc));
       if (ex) {
         if (!activateId) activateId = ex.id;
         continue;
@@ -103,13 +103,17 @@ export function useDocumentActions({
 
   /** Move `step` tabs from the active one, wrapping around like the tab bar. */
   const cycleTab = useCallback((step: number) => {
+    // The tab bar disables its clicks while an operation runs, and the
+    // keyboard owes the same: an export prints the live webview, and cycling
+    // under it would print the next tab under this one's name and metadata.
+    if (busyOperationRef.current !== null) return;
     const list = docsRef.current;
     if (list.length < 2) return;
     const current = list.findIndex((d) => d.id === activeIdRef.current);
     if (current === -1) return;
     const next = (current + step + list.length) % list.length;
     setActiveId(list[next].id);
-  }, [docsRef, activeIdRef, setActiveId]);
+  }, [busyOperationRef, docsRef, activeIdRef, setActiveId]);
 
   return { openPaths, updateContent, newTab, newTypstTab, newLatexTab, newMarpTab, cycleTab };
 }

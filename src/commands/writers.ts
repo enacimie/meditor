@@ -4,13 +4,48 @@ import type { DocumentStat } from "../externalChange";
 import type { Doc } from "../types";
 
 /**
+ * A save refused because the file moved under the buffer. The three-way
+ * dialog is already up when this reaches the caller: it is not an error to
+ * report, and the caller must not claim success over it either.
+ */
+export class ConflictOnSaveError extends Error {
+  constructor() {
+    super("CONFLICT");
+    this.name = "ConflictOnSaveError";
+  }
+}
+
+function isConflictSentinel(error: unknown): boolean {
+  return error === "CONFLICT" || (error instanceof Error && error.message === "CONFLICT");
+}
+
+/**
  * The writes that wait their turn: a document's file, and the session. Each
  * goes through its own queue, so two of a kind never interleave.
  */
 export function createWriters(
-  scope: Pick<AppScope, "lang" | "statsRef" | "saveQueueRef" | "sessionSaveQueueRef">,
+  scope: Pick<
+    AppScope,
+    | "t"
+    | "lang"
+    | "docsRef"
+    | "statsRef"
+    | "conflictBusyRef"
+    | "setConflictRequest"
+    | "saveQueueRef"
+    | "sessionSaveQueueRef"
+  >,
 ) {
-  const { lang, statsRef, saveQueueRef, sessionSaveQueueRef } = scope;
+  const {
+    t,
+    lang,
+    docsRef,
+    statsRef,
+    conflictBusyRef,
+    setConflictRequest,
+    saveQueueRef,
+    sessionSaveQueueRef,
+  } = scope;
 
   /**
    * Adopt the fingerprint of a file this application has just written.
@@ -30,15 +65,31 @@ export function createWriters(
    * adopted as ours, and the watcher would then believe the disk matched a
    * buffer it no longer does — silently, and until the file moved again.
    *
-   * `stat` is null only where a backend cannot answer at all, and there the
-   * fallback is what this used to do all the time.
+   * `stat` is null where a backend cannot answer beside the write. When the
+   * bytes that were written are known (`writtenContent`), the fallback reads
+   * them back first: if the disk still says what we wrote, the fingerprint
+   * fetched next is of our own bytes and is adopted — without this, every
+   * autosave on such a backend would read back as somebody else's edit the
+   * moment the writer carries on typing. If the disk says something else, a
+   * stranger wrote after us and nothing is adopted: the watch classifies it
+   * and raises the conflict it is there to raise. Without the bytes (Save As,
+   * which has no fingerprint travelling back with it) the plain fetch is what
+   * this used to do all the time, over a file the dialog just created.
    */
-  async function adoptOwnWrite(handle: string, stat: DocumentStat): Promise<void> {
+  async function adoptOwnWrite(
+    handle: string,
+    stat: DocumentStat,
+    writtenContent?: string,
+  ): Promise<void> {
     if (stat) {
       statsRef.current.set(handle, stat);
       return;
     }
     try {
+      if (writtenContent !== undefined) {
+        const disk = await backend.readDocument(handle, lang);
+        if (disk !== writtenContent) return;
+      }
       const fetched = await backend.documentStat(handle, lang);
       if (fetched) statsRef.current.set(handle, fetched);
     } catch {
@@ -48,10 +99,40 @@ export function createWriters(
     }
   }
 
-  function writeFileOrdered(handle: string, content: string): Promise<void> {
+  function writeFileOrdered(
+    handle: string,
+    content: string,
+    expected?: DocumentStat,
+  ): Promise<void> {
     const next = saveQueueRef.current
-      .then(() => backend.saveDocument(handle, content, lang))
-      .then((stat) => adoptOwnWrite(handle, stat));
+      .then(() => backend.saveDocument(handle, content, lang, expected))
+      .then((stat) => adoptOwnWrite(handle, stat, content))
+      .catch(async (error) => {
+        if (!isConflictSentinel(error)) throw error;
+        /*
+         * The file moved between the watch's last look and this write — the
+         * window polling cannot close. Raise the same question the watch
+         * raises, with the disk as it is now, and tell the caller the save
+         * did not happen. A question already on screen is left alone; its
+         * answer still governs this buffer.
+         */
+        const doc = docsRef.current.find((d) => d.handle === handle);
+        if (!doc) throw new Error(t("file.documentUnavailable"));
+        if (!conflictBusyRef.current) {
+          try {
+            const stat = await backend.documentStat(handle, lang);
+            const diskContent = await backend.readDocument(handle, lang);
+            if (stat) statsRef.current.set(handle, stat);
+            conflictBusyRef.current = true;
+            setConflictRequest({ id: doc.id, name: doc.name, diskContent });
+          } catch {
+            // Unreadable right now (deleted, provider gone): report the
+            // refusal rather than claim a save, and let the watch ask later.
+            throw error;
+          }
+        }
+        throw new ConflictOnSaveError();
+      });
     saveQueueRef.current = next.catch(() => undefined);
     return next;
   }

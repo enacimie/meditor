@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { AppScope } from "../appScope";
-import type { createWriters } from "../commands/writers";
+import { ConflictOnSaveError, type createWriters } from "../commands/writers";
 
 /**
  * How long after the last edit an autosave writes.
@@ -58,6 +58,7 @@ export function useAutosave(
     | "conflictBusyRef"
     | "confirmBusyRef"
     | "closingRef"
+    | "statsRef"
     | "setDocs"
     | "showNotice"
     | "dismissNotice"
@@ -76,6 +77,7 @@ export function useAutosave(
     conflictBusyRef,
     confirmBusyRef,
     closingRef,
+    statsRef,
     setDocs,
     showNotice,
     dismissNotice,
@@ -129,11 +131,23 @@ export function useAutosave(
     let wrote = false;
     const unwritable: string[] = [];
     for (const doc of docsRef.current) {
+      // Re-checked per document, not only at the pass's start: a write in
+      // flight can outlast the answer to "exit anyway?", and the documents
+      // behind it must not land on disk after the dialog said they would
+      // be lost. The same goes for a question that arrives mid-pass.
+      if (
+        closingRef.current ||
+        conflictBusyRef.current ||
+        confirmBusyRef.current ||
+        busyOperationRef.current !== null
+      ) {
+        break;
+      }
       if (!doc.dirty || !doc.handle) continue;
       const { id, handle } = doc;
       const savedContent = doc.content;
       try {
-        await writeFileOrdered(handle, savedContent);
+        await writeFileOrdered(handle, savedContent, statsRef.current.get(handle) ?? undefined);
         refreshRecentAfterSave(doc.path);
         wrote = true;
         setDocs((prev) =>
@@ -145,6 +159,10 @@ export function useAutosave(
           ),
         );
       } catch (error) {
+        // A conflict raised by the write itself: the dialog is up and the
+        // conflict lock stands the rest of the pass down. Not a failure to
+        // name in the unwritable notice — the question on screen is the word.
+        if (error instanceof ConflictOnSaveError) break;
         /*
          * Remembered, and the pass carries on to the next document.
          *
