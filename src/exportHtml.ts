@@ -20,6 +20,19 @@ import { renderContent } from "./previewRenderer";
 // earlier `?inline`/`?raw` attempts resolved to an empty string.
 import katexCssUrl from "katex/dist/katex.min.css?url";
 
+/**
+ * The CSP the exported file carries, as defence in depth.
+ *
+ * The export is opened in a browser, outside the packaged app's own CSP, and
+ * its only shield is the sanitizer chain that produced the body. Should any
+ * link of that chain regress, `script-src 'none'` still refuses every inline
+ * handler and every script element. Styles are inline by construction; the
+ * images and fonts are the document's own (`data:` embedded, `https:` for a
+ * picture the writer linked), and nothing else may load or be reached.
+ */
+export const EXPORT_CSP =
+  "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data:; base-uri 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; worker-src 'none'";
+
 /** Escape a string for use in HTML text nodes and quoted attributes. */
 export function escapeHtml(value: string): string {
   return value
@@ -93,6 +106,7 @@ export function buildStandaloneHtml({
 <html lang="${escapeHtml(lang)}" dir="${dir}">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${EXPORT_CSP}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="meditor">
 <title>${escapeHtml(title)}</title>

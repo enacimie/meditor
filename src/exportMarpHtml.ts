@@ -7,7 +7,7 @@
  * Slides stack for reading; printing puts one on each page.
  */
 import { renderMarp } from "./marpEngine";
-import { documentTitle, escapeHtml, katexCssIfNeeded } from "./exportHtml";
+import { documentTitle, escapeHtml, katexCssIfNeeded, EXPORT_CSP } from "./exportHtml";
 import { renderMermaidBlocks } from "./previewRenderer";
 import type { TranslationFn } from "./i18n/translations";
 
@@ -70,6 +70,7 @@ export async function exportMarpToHtml(
 <html lang="${escapeHtml(lang)}" dir="${rtl ? "rtl" : "ltr"}">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${EXPORT_CSP}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="generator" content="meditor">
 <title>${escapeHtml(documentTitle(markdown, fileName))}</title>

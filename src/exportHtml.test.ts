@@ -108,6 +108,19 @@ describe("buildStandaloneHtml", () => {
     const html = buildStandaloneHtml({ ...base, extraCss: [".katex { color: red }"] });
     expect(html).toContain(".katex { color: red }");
   });
+
+  it("carries a CSP that refuses every script, whatever the body holds", () => {
+    // The file opens outside the app's own CSP; if a sanitizer upstream ever
+    // regresses, this is the shield that still refuses the handler it let in.
+    const html = buildStandaloneHtml(base);
+    expect(html).toContain('<meta http-equiv="Content-Security-Policy"');
+    expect(html).toContain("script-src 'none'");
+    expect(html).toContain("object-src 'none'");
+    expect(html).toContain("base-uri 'none'");
+    // Styles are inline by construction, and the document's own pictures load.
+    expect(html).toContain("style-src 'unsafe-inline'");
+    expect(html).toContain("img-src data: https:");
+  });
 });
 
 describe("documentTitle and the front-matter", () => {
