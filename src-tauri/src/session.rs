@@ -21,9 +21,12 @@ use tauri_plugin_fs::FilePath;
 
 const MAX_SESSION_BYTES: u64 = 25 * 1024 * 1024;
 
-const SESSION_VERSION: u32 = 3;
+const SESSION_VERSION: u32 = 4;
 
-const LEGACY_SESSION_VERSION: u32 = 2;
+/// Sessions written before the `attached` flag existed. Their paths were put
+/// there by the app itself, so they are trusted as a whole; a session written
+/// by this build carries the flag per document and only those are reattached.
+const LEGACY_SESSION_VERSIONS: [u32; 2] = [2, 3];
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +47,16 @@ struct StoredDocument {
     /// against", and the first watch tick reads the file and decides.
     #[serde(default)]
     stat: Option<DocumentStat>,
+    /// The backend saw this path through a live registry handle when the
+    /// session was written, rather than taking the frontend's word for it.
+    ///
+    /// Only such a path may be reattached on restore. The registry exists so
+    /// the web layer cannot name a file it was never given; a session that
+    /// reattached any stored path would hand that boundary back — two IPC
+    /// calls (`save_session` with a path and no handle, then `load_session`)
+    /// would mint a read/write handle for any file on disk.
+    #[serde(default)]
+    attached: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -136,10 +149,17 @@ fn restorable_paths(docs: &[NativeDocument]) -> Vec<PathBuf> {
 /// the URI is a string the app is no longer allowed to open. It comes back as
 /// a display value with no handle, which is the same "save routes through
 /// Save As" behaviour a file that moved gets.
+///
+/// `attached` is the trust gate: only a path the backend itself recorded from
+/// a live registry handle may become a handle again. A path the frontend
+/// supplied without one is a display value and nothing more — otherwise
+/// `save_session` + `load_session` would mint a read/write handle for any file
+/// the web layer cared to name, which is exactly what the registry forbids.
 fn restore_session_path(
     locale: Locale,
     registry: &DocumentRegistry,
     raw_path: Option<&str>,
+    attached: bool,
 ) -> (Option<String>, Option<String>) {
     let Some(raw_path) = raw_path else {
         return (None, None);
@@ -149,7 +169,7 @@ fn restore_session_path(
         Err(_) => return (Some(raw_path.to_owned()), None),
     };
     let path_string = path.to_string_lossy().into_owned();
-    if !path.is_file() {
+    if !attached || !path.is_file() {
         return (Some(path_string), None);
     }
     let handle = register_normalized(locale, registry, FilePath::Path(path)).ok();
@@ -172,11 +192,12 @@ pub fn load_session(
         return Ok(None);
     }
     let stored: StoredSession = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    if stored.version != SESSION_VERSION && stored.version != LEGACY_SESSION_VERSION
+    if stored.version != SESSION_VERSION && !LEGACY_SESSION_VERSIONS.contains(&stored.version)
         || stored.docs.is_empty()
     {
         return Ok(None);
     }
+    let legacy = LEGACY_SESSION_VERSIONS.contains(&stored.version);
     let loc = parse_locale(locale);
     let docs = stored
         .docs
@@ -190,6 +211,7 @@ pub fn load_session(
                 dirty,
                 kind: raw_kind,
                 stat,
+                attached,
             } = document;
             let kind = raw_kind.unwrap_or_else(|| {
                 raw_path
@@ -198,7 +220,8 @@ pub fn load_session(
                     .map(kind_from_path)
                     .unwrap_or_default()
             });
-            let (path, handle) = restore_session_path(loc, &registry, raw_path.as_deref());
+            let (path, handle) =
+                restore_session_path(loc, &registry, raw_path.as_deref(), attached || legacy);
             NativeDocument {
                 id,
                 name,
@@ -250,6 +273,37 @@ pub fn load_session(
     }))
 }
 
+/// The path a session stores, and whether the backend can vouch for it.
+///
+/// A live handle means the registry — not the frontend — names the file, so
+/// the stored path is the backend's own and may be reattached on restore.
+/// Without a handle the frontend's path is kept for display only: it is a
+/// claim, not a grant, and `restore_session_path` must not turn it into one.
+fn stored_path_and_origin(
+    locale: Locale,
+    registry: &DocumentRegistry,
+    handle: Option<String>,
+    frontend_path: &Option<String>,
+) -> Result<(Option<String>, bool), String> {
+    match handle {
+        Some(handle) => {
+            // Not `document_location`: this one answers with
+            // `file.sessionUnavailable`, which is different text in every
+            // locale and is pinned by `all_file_keys_translate`. Folding it
+            // into the helper would change a message a reader sees.
+            let location = registry
+                .0
+                .lock()
+                .map_err(|_| t(locale, "file.registryLock"))?
+                .get(&handle)
+                .cloned()
+                .ok_or_else(|| t(locale, "file.sessionUnavailable"))?;
+            Ok((Some(location_display(&location)), true))
+        }
+        None => Ok((frontend_path.clone(), false)),
+    }
+}
+
 #[tauri::command]
 pub fn save_session(
     app: tauri::AppHandle,
@@ -272,27 +326,13 @@ pub fn save_session(
             return Err(t(loc, "file.docTooLarge"));
         }
         let document_path = document.path.clone();
-        let path = match document.handle {
-            Some(handle) => {
-                // Not `document_location`: this one answers with
-                // `file.sessionUnavailable`, which is different text in every
-                // locale and is pinned by `all_file_keys_translate`. Folding it
-                // into the helper would change a message a reader sees.
-                let location = registry
-                    .0
-                    .lock()
-                    .map_err(|_| t(loc, "file.registryLock"))?
-                    .get(&handle)
-                    .cloned()
-                    .ok_or_else(|| t(loc, "file.sessionUnavailable"))?;
-                Some(location_display(&location))
-            }
-            None => document_path.clone(),
-        };
+        let (path, attached) =
+            stored_path_and_origin(loc, &registry, document.handle, &document_path)?;
         docs.push(StoredDocument {
             id: document.id,
             name: document.name,
             path,
+            attached,
             content: document.content,
             dirty: document.dirty,
             kind: Some(document.kind.unwrap_or_else(|| {
@@ -395,6 +435,7 @@ mod tests {
                 dirty: true,
                 kind: Some(DocumentKind::Markdown),
                 stat: Some(stat.clone()),
+                attached: true,
             }],
             active_id: "1".into(),
             split: 50.0,
@@ -421,7 +462,8 @@ mod tests {
         std::fs::write(&path, "same").unwrap();
         let registry = DocumentRegistry(Mutex::new(HashMap::new()));
 
-        let (restored_path, handle) = restore_session_path(Locale::En, &registry, path.to_str());
+        let (restored_path, handle) =
+            restore_session_path(Locale::En, &registry, path.to_str(), true);
         // `normalize_path` canonicalizes existing files, which resolves
         // symlinks (macOS /var → /private/var) and Windows `\\?\` prefixes.
         let expected = std::fs::canonicalize(&path).unwrap();
@@ -440,7 +482,7 @@ mod tests {
          * what lets the watch see the file and either reload it or ask.
          */
         std::fs::write(&path, "changed by somebody else").unwrap();
-        let (_, changed_handle) = restore_session_path(Locale::En, &registry, path.to_str());
+        let (_, changed_handle) = restore_session_path(Locale::En, &registry, path.to_str(), true);
         assert!(
             changed_handle.is_some(),
             "a file that is still there is still ours to watch"
@@ -449,7 +491,8 @@ mod tests {
         // Gone is a different thing: there is nothing to attach to, and the
         // next save has to ask where to put it.
         std::fs::remove_file(&path).unwrap();
-        let (gone_path, gone_handle) = restore_session_path(Locale::En, &registry, path.to_str());
+        let (gone_path, gone_handle) =
+            restore_session_path(Locale::En, &registry, path.to_str(), true);
         assert!(
             gone_handle.is_none(),
             "a file that is gone cannot be saved to"
@@ -457,12 +500,95 @@ mod tests {
         assert!(gone_path.is_some(), "but its name is still worth showing");
 
         // A directory is not a document either, however well it resolves.
-        let (_, dir_handle) = restore_session_path(Locale::En, &registry, root.to_str());
+        let (_, dir_handle) = restore_session_path(Locale::En, &registry, root.to_str(), true);
         assert!(
             dir_handle.is_none(),
             "a directory is not a file to reattach"
         );
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_path_the_frontend_named_without_a_handle_never_becomes_one() {
+        /*
+         * The attack this gate exists to stop: `save_session` with a path and
+         * no handle, then `load_session`, used to mint a registry handle for
+         * any file on disk — read it with `read_document`, overwrite it with
+         * `save_document`, no dialog anywhere. The registry's whole purpose is
+         * that the web layer cannot name a file it was never given, and a
+         * session that reattached unvouched paths handed that boundary back.
+         */
+        let root =
+            std::env::temp_dir().join(format!("meditor-session-attack-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let secret = root.join("id_rsa");
+        std::fs::write(&secret, "private").unwrap();
+        let registry = DocumentRegistry(Mutex::new(HashMap::new()));
+
+        let (path, handle) = restore_session_path(Locale::En, &registry, secret.to_str(), false);
+        assert!(handle.is_none(), "a claim is not a grant");
+        assert!(path.is_some(), "but the name is still worth showing");
+        assert!(
+            registry.0.lock().unwrap().is_empty(),
+            "nothing was registered behind the gate"
+        );
+
+        // The same path, vouched for by the backend, does reattach: the gate
+        // distinguishes the origin, not the file.
+        let (_, vouched) = restore_session_path(Locale::En, &registry, secret.to_str(), true);
+        assert!(vouched.is_some());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_a_live_registry_handle_vouches_for_a_stored_path() {
+        let registry = DocumentRegistry(Mutex::new(HashMap::new()));
+        let handle = register_normalized(
+            Locale::En,
+            &registry,
+            FilePath::Path(PathBuf::from("/work/document.md")),
+        )
+        .unwrap();
+
+        // With the handle, the stored path is the registry's own — not the
+        // frontend's, which could differ — and it is vouched for.
+        let (path, attached) = stored_path_and_origin(
+            Locale::En,
+            &registry,
+            Some(handle),
+            &Some("/elsewhere/claim.md".into()),
+        )
+        .unwrap();
+        assert_eq!(path, Some("/work/document.md".into()));
+        assert!(attached);
+
+        // Without one, the frontend's path travels as display only.
+        let (path, attached) =
+            stored_path_and_origin(Locale::En, &registry, None, &Some("/any/claim.md".into()))
+                .unwrap();
+        assert_eq!(path, Some("/any/claim.md".into()));
+        assert!(!attached);
+
+        // A handle the registry does not know is an error, not a stored path.
+        assert!(stored_path_and_origin(
+            Locale::En,
+            &registry,
+            Some("h-unknown".into()),
+            &Some("/any/claim.md".into()),
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn a_session_without_the_flag_loads_with_it_false() {
+        // Version 4 documents written without the field (none are, but serde
+        // must not refuse one) default to unvouched — the safe direction.
+        let raw = r#"{"version":4,"docs":[{"id":"1","name":"d.md",
+            "path":"/tmp/d.md","content":"x","dirty":false}],
+            "activeId":"1","split":50.0}"#;
+        let stored: StoredSession = serde_json::from_str(raw).unwrap();
+        assert!(!stored.docs[0].attached);
     }
 }
