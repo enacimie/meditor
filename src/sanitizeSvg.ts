@@ -7,6 +7,10 @@ const ALLOWED_ELEMENTS = new Set([
   "title",
   "desc",
   "style",
+  // Typst's links: removing the element took its label with it. The href is
+  // checked like every reference (a fragment or nothing), and `target` is
+  // not an allowed attribute, so the link cannot open anything by itself.
+  "a",
   "path",
   "rect",
   "circle",
@@ -186,8 +190,24 @@ function isSafeReference(value: string, tag: string, name: string): boolean {
  * `marker-end` and the rest by `isSafeReference`, `fill` and `stroke` by the
  * stylesheet's rule (`PAINT_ATTRIBUTES`).
  */
+/**
+ * CSS escapes, decoded for the checks only.
+ *
+ * `@\69mport` is `@import` and `\75rl(` is `url(` to the browser's CSS parser,
+ * but neither matches a literal pattern — a stylesheet written in escapes
+ * walked straight past the allowlist. The checks therefore read the decoded
+ * text; what is stored stays the original, because decoding an escape inside
+ * a string (`"\22"`) would change where the string ends.
+ */
+function decodeCssEscapes(text: string): string {
+  return text.replace(/\\(?:([0-9a-fA-F]{1,6})[ \t\r\n\f]?|([^\n]))/g, (_, hex, ch) =>
+    hex ? String.fromCodePoint(parseInt(hex, 16)) : ch,
+  );
+}
+
 function isSafeCss(value: string): boolean {
-  return !CSS_DANGEROUS_RE.test(value) && !CSS_ANY_URL_RE.test(value);
+  const css = decodeCssEscapes(value);
+  return !CSS_DANGEROUS_RE.test(css) && !CSS_ANY_URL_RE.test(css);
 }
 
 /**
@@ -204,7 +224,8 @@ function isSafeCss(value: string): boolean {
  * matches nothing and would slip through the loop, so anything containing
  * `url(` must also match the strict form exactly as many times as it appears.
  */
-function isSafeStylesheetCss(text: string): boolean {
+function isSafeStylesheetCss(raw: string): boolean {
+  const text = decodeCssEscapes(raw);
   if (CSS_DANGEROUS_RE.test(text)) return false;
   if (!CSS_ANY_URL_RE.test(text)) return true;
 
@@ -244,8 +265,23 @@ function sanitizeElement(element: Element, options: SanitizeSvgOptions): void {
     }
   }
 
-  for (const child of Array.from(element.children)) {
-    sanitizeElement(child, options);
+  /*
+   * childNodes, not children: comments and processing instructions are not
+   * Elements, and `outerHTML` serializes them verbatim. The HTML parser that
+   * receives the result turns a processing instruction into a bogus comment
+   * ending at its first `>`, and what follows — `<img onerror=…>` — is a
+   * foreign-content breakout tag: markup in the HTML namespace, alive.
+   * CDATA is kept as ordinary text, which serializes escaped; everything
+   * else that is neither element nor text goes.
+   */
+  for (const child of Array.from(element.childNodes)) {
+    if (child.nodeType === 1) {
+      sanitizeElement(child as Element, options);
+    } else if (child.nodeType === 4) {
+      element.replaceChild(element.ownerDocument.createTextNode(child.nodeValue ?? ""), child);
+    } else if (child.nodeType !== 3) {
+      child.remove();
+    }
   }
 }
 
@@ -272,7 +308,20 @@ export type SanitizeSvgOptions = {
 export function sanitizeSvg(svg: string, options: SanitizeSvgOptions = {}): string {
   if (!svg || typeof DOMParser === "undefined") return "";
   const blocked = BLOCKED_ELEMENT_RE.source;
-  const withoutBlockedElements = svg
+  /*
+   * Event handler attributes go before the parse, not after: Chrome compiles
+   * an inline handler as the parser sets it, even in a detached DOMParser
+   * document, and a page under a CSP without 'unsafe-inline' reports a
+   * violation for that compilation — the attribute never survives to the
+   * allowlist below, but the report already failed the page. Typst's renderer
+   * writes `onclick="; return false"` on every link it emits, so this is the
+   * common case, not an attack. Only inside `<…>` sequences: text between
+   * tags is content, and a word like "only=1" in a paragraph must survive.
+   */
+  const withoutHandlers = svg.replace(/<[^>]*>/g, (tag) =>
+    tag.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ""),
+  );
+  const withoutBlockedElements = withoutHandlers
     .replace(
       new RegExp(`<\\s*(${blocked})\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*\\1\\s*>`, "gi"),
       "",

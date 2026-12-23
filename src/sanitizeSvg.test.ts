@@ -41,6 +41,19 @@ describe("sanitizeSvg", () => {
     expect(output).not.toContain("Finish");
   });
 
+  it("strips Typst's link handlers before the parse, and keeps lookalike text", () => {
+    // Typst writes onclick="; return false" on every link; under the release
+    // CSP the parse itself would report the handler before any strip ran.
+    const output = sanitizeSvg(
+      '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">' +
+        '<a xlink:href="#" onclick="; return false"><text>link</text></a>' +
+        "<text> only=1 and onload=2 stay as words</text></svg>",
+    );
+    expect(output).not.toContain("onclick");
+    expect(output).toContain("only=1 and onload=2 stay as words");
+    expect(output).toContain("<text>link</text>");
+  });
+
   it("removes malformed executable helpers before strict XML parsing", () => {
     const output = sanitizeSvg(
       '<svg><script>const ready = left && right;</script><path d="M0 0" /></svg>',
@@ -190,6 +203,106 @@ describe("sanitizeSvg", () => {
       expect(withStyle(".a { background: javascript:alert(1); }")).not.toContain("javascript");
       expect(withStyle(".a { -moz-binding: something; }")).not.toContain("moz-binding");
       expect(withStyle(".a { behavior: url(#x); }")).not.toContain("behavior");
+    });
+  });
+
+  /*
+   * The sanitised SVG goes back into the page through `innerHTML`, and the
+   * HTML parser does not read everything the XML parser wrote the same way.
+   * A processing instruction becomes a bogus comment ending at its first
+   * `>`, and what follows is a foreign-content breakout tag — an `<img>` in
+   * the HTML namespace, with its `onerror` alive. Comments have their own
+   * abruptly-closed forms (`<!--!>`), and CDATA serializes with its brackets
+   * intact. None of them is an Element, so a walk over `children` never saw
+   * any of them.
+   */
+  describe("nodes that are not elements", () => {
+    const reparse = (svg: string): HTMLElement => {
+      const div = document.createElement("div");
+      div.innerHTML = sanitizeSvg(svg);
+      return div;
+    };
+
+    it("a processing instruction cannot smuggle a breakout tag into the HTML namespace", () => {
+      const div = reparse(
+        '<svg xmlns="http://www.w3.org/2000/svg"><?x > <img src=x onerror=alert(1)> ?><text>hi</text></svg>',
+      );
+      expect(div.querySelector("img")).toBeNull();
+      expect(div.querySelector("text")?.textContent).toBe("hi");
+    });
+
+    it("an xml-stylesheet instruction is gone too", () => {
+      const output = sanitizeSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg"><?xml-stylesheet href="https://evil.test/x.css"?><rect /></svg>',
+      );
+      expect(output).not.toContain("xml-stylesheet");
+      expect(output).not.toContain("evil.test");
+      expect(output).toContain("<rect");
+    });
+
+    it("a comment cannot end early and leave markup behind", () => {
+      const div = reparse(
+        '<svg xmlns="http://www.w3.org/2000/svg"><!--!><img src=x onerror=alert(1)>--><rect /></svg>',
+      );
+      expect(div.querySelector("img")).toBeNull();
+      expect(div.querySelector("rect")).toBeTruthy();
+    });
+
+    it("CDATA survives as escaped text, not as brackets the HTML parser re-reads", () => {
+      const div = reparse(
+        '<svg xmlns="http://www.w3.org/2000/svg"><text><![CDATA[a < b & c]]></text></svg>',
+      );
+      expect(div.querySelector("text")?.textContent).toBe("a < b & c");
+      expect(div.innerHTML).not.toContain("CDATA");
+    });
+  });
+
+  /*
+   * CSS hex escapes are lexical, not semantic: `@\69mport` is `@import` and
+   * `\75rl(` is `url(` to the browser, but neither matches a literal pattern.
+   * The checks read the decoded text; what is stored stays the original,
+   * because decoding an escape inside a string would move its closing quote.
+   */
+  describe("CSS written in escapes", () => {
+    const withStyle = (css: string) =>
+      sanitizeSvg(`<svg xmlns="http://www.w3.org/2000/svg"><style>${css}</style><rect /></svg>`);
+
+    it("an escaped @import is refused", () => {
+      expect(withStyle('@\\69mport "https://evil.test/x.css";')).not.toContain("<style");
+      expect(withStyle('@\\69 mport "https://evil.test/x.css";')).not.toContain("<style");
+    });
+
+    it("an escaped url() that fetches is refused", () => {
+      expect(withStyle("text { fill:\\75rl(https://evil.test/t); }")).not.toContain("<style");
+    });
+
+    it("escaped expression and javascript are refused", () => {
+      expect(withStyle(".a { width:\\65xpression(alert(1)); }")).not.toContain("<style");
+      // The space ends the hex escape: 'a' is a hex digit, so `\6aa` would
+      // greedily read as one code point, exactly as the browser reads it.
+      expect(withStyle(".a { background:\\6a avascript:alert(1); }")).not.toContain("<style");
+    });
+
+    it("reads the hex escape greedily, as the browser does", () => {
+      // `\6aa` is one code point (both digits are hex), not 'j' followed by
+      // 'a' — the value is not javascript: and the sheet is harmless.
+      expect(withStyle(".a { background:\\6aavascript:alert(1); }")).toContain("<style");
+    });
+
+    it("an escaped same-document reference is still kept", () => {
+      expect(withStyle(".a { fill:url(\\23 g); }")).toContain("<style");
+    });
+
+    it("an ordinary escape in a string is still kept", () => {
+      expect(withStyle('.a::before { content:"\\2014"; }')).toContain("<style");
+    });
+
+    it("the style attribute and the paint attributes read escapes too", () => {
+      const output = sanitizeSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg"><path style="fill:\\75rl(https://evil.test/t)" fill="\\75rl(https://evil.test/t)" /></svg>',
+      );
+      expect(output).not.toContain("style=");
+      expect(output).not.toContain("fill=");
     });
   });
 
