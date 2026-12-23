@@ -23,8 +23,12 @@ default = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-opener = "2"
+# Tilde, not caret: Tauri refuses to build when the Rust crate and its NPM
+# package sit on different minors (the Android build checks; desktop does
+# not), and the NPM stream publishes minors ahead of the crates. Both sides
+# are pinned to the same minor in package.json; keep them moving together.
+tauri = { version = "~2.11", features = [] }
+tauri-plugin-opener = "~2.5"
 tauri-plugin-dialog = "2"
 # Already in the tree — tauri-plugin-dialog depends on it and re-exports its
 # FilePath. Declaring it directly buys the Rust API (Fs::open), which is the
@@ -45,8 +49,8 @@ tauri-plugin-single-instance = "2"
 # Same reasoning, different reason: neither plugin exists on a phone. The
 # updater has nothing to update — a store or a sideloaded APK installs itself —
 # and relaunching is not a thing an app does to itself there either.
-tauri-plugin-updater = "2"
-tauri-plugin-process = "2"
+tauri-plugin-updater = "~2.11"
+tauri-plugin-process = "~2.3"
 
 [target."cfg(any(target_os = \"linux\", target_os = \"dragonfly\", target_os = \"freebsd\", target_os = \"netbsd\", target_os = \"openbsd\"))".dependencies]
 webkit2gtk = "2.0"
