@@ -277,12 +277,15 @@ const Topbar = memo(function Topbar({
         </div>
       )}
       <div className="actions">
+        {/* A blank page read as "new document" on touch screens, where the
+            labels are hidden and only the icon carries the meaning: the
+            folder is the unambiguous "open", and the page wears the plus. */}
         <button type="button" aria-label={t("topbar.newAria")} onClick={onNew} title={t("topbar.newTitle")} disabled={busy}>
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M12 12v6"/><path d="M9 15h6"/></svg>
           <span className="btn-label">{t("topbar.new")}</span>
         </button>
         <button type="button" aria-label={t("topbar.openAria")} onClick={onOpen} title={t("topbar.openTitle")} disabled={busy}>
-          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg>
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           <span className="btn-label">{t("topbar.open")}</span>
         </button>
         <button type="button" aria-label={t("topbar.saveAria")} onClick={onSave} title={t("topbar.saveTitle")} disabled={busy}>
