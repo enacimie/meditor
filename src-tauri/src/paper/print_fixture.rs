@@ -16,7 +16,7 @@ pub(super) const PRINT_CSS: &str = include_str!("../../../src/preview/print.css"
 /// inside the wrapper `print.css` selects on, under the `@page` rule it
 /// injects for the printer — the sheet's size and `margin: 0`, as its
 /// `addRootPage` writes them.
-pub(super) fn paged_document(sheets: usize) -> String {
+pub(crate) fn paged_document(sheets: usize) -> String {
     paged_document_on(sheets, "a4", "210mm", "297mm")
 }
 

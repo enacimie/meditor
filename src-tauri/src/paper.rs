@@ -259,7 +259,7 @@ mod tests {
 }
 
 #[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
-mod print_fixture;
+pub(crate) mod print_fixture;
 
 /// Printing a paginated document through WebKitGTK, for real.
 ///
@@ -457,6 +457,9 @@ mod gtk_print_tests {
              it does not, threading the paper through to the printer buys \
              nothing and half of this can go",
         );
+
+        // ── And what a print leaves behind when nobody waits for it ──────
+        crate::export::a_print_that_outlives_the_wait();
     }
 
     /// Add the front-matter's metadata to a PDF WebKitGTK printed, the way
@@ -545,6 +548,9 @@ mod skia_pdf;
 
 #[cfg(all(test, target_os = "windows"))]
 mod webview2_engine;
+
+#[cfg(all(test, target_os = "windows"))]
+mod webview2_print_aside_tests;
 
 #[cfg(all(test, target_os = "windows"))]
 mod webview2_print_tests;

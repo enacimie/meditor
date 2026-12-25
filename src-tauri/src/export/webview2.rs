@@ -4,12 +4,16 @@
 //! to. Each dispatches to the webview's thread and waits for the answer on a
 //! blocking one, as the command itself cannot.
 
-use crate::locale::{t, tf, Locale};
+use super::staging::{delivered, Staging};
+use crate::locale::{t, Locale};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::Duration;
-use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Environment6, ICoreWebView2_7};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2Environment6, ICoreWebView2PrintSettings, ICoreWebView2_7,
+};
 use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, PrintToPdfCompletedHandler};
 use windows::core::{w, Interface, HSTRING, PCWSTR};
 
@@ -63,9 +67,10 @@ pub(super) async fn print_through_devtools(
     .map_err(|e| e.to_string())?
 }
 
-/// Print the webview straight to `path` with `PrintToPdf`, the way this always
+/// Print the webview to `path` with `PrintToPdf`, the way this always
 /// printed: the same sheet and margin as the DevTools route, and no outline,
-/// which `PrintToPdf` has no setting for.
+/// which `PrintToPdf` has no setting for. It cannot be cancelled, so it
+/// prints aside; `staging.rs` says when that reaches `path`.
 pub(super) async fn print_to_pdf(
     window: &tauri::WebviewWindow,
     path: &Path,
@@ -74,8 +79,8 @@ pub(super) async fn print_to_pdf(
     paper: Option<&str>,
     loc: Locale,
 ) -> Result<(), String> {
-    // PrintToPdf takes a null-terminated wide string.
-    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let staging = Arc::new(Staging::beside(path).map_err(|e| e.to_string())?);
+    let printing = Arc::clone(&staging);
     let paper = paper.map(str::to_owned);
     let (result_tx, result_rx) = mpsc::channel::<Result<(), String>>();
     let setup_tx = result_tx.clone();
@@ -97,20 +102,7 @@ pub(super) async fn print_to_pdf(
                     paper.as_deref(),
                 )
                 .map_err(|e| e.to_string())?;
-                let done_tx = result_tx;
-                let handler =
-                    PrintToPdfCompletedHandler::create(Box::new(move |result, succeeded| {
-                        let outcome = match result {
-                            Err(error) => Err(error.to_string()),
-                            Ok(()) if succeeded => Ok(()),
-                            // WebView2 declined without raising an error.
-                            Ok(()) => Err(t(loc, "pdf.invalidPdf")),
-                        };
-                        let _ = done_tx.send(outcome);
-                        Ok(())
-                    }));
-                unsafe { printer.PrintToPdf(PCWSTR(wide.as_ptr()), &settings, &handler) }
-                    .map_err(|e| e.to_string())
+                start_print_to_pdf(&printer, &settings, printing, loc, result_tx)
             })();
             if let Err(error) = started {
                 let _ = setup_tx.send(Err(error));
@@ -118,10 +110,38 @@ pub(super) async fn print_to_pdf(
         })
         .map_err(|e| e.to_string())?;
 
-    let completion = tauri::async_runtime::spawn_blocking(move || {
-        result_rx.recv_timeout(Duration::from_secs(60))
-    })
-    .await
-    .map_err(|error| tf(loc, "pdf.waitFailed", &error.to_string()))?;
-    completion.map_err(|_| t(loc, "pdf.timeout"))?
+    delivered(result_rx, staging, path, loc).await
+}
+
+/// Ask `printer` to print into `staging`, and say on `done` how that went.
+/// Returns at once: the answer arrives through the thread's message loop.
+pub(crate) fn start_print_to_pdf(
+    printer: &ICoreWebView2_7,
+    settings: &ICoreWebView2PrintSettings,
+    staging: Arc<Staging>,
+    loc: Locale,
+    done: mpsc::Sender<Result<(), String>>,
+) -> Result<(), String> {
+    // PrintToPdf takes a null-terminated wide string.
+    let wide: Vec<u16> = staging
+        .file()
+        .as_os_str()
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+    let handler = PrintToPdfCompletedHandler::create(Box::new(move |result, succeeded| {
+        let outcome = match result {
+            Err(error) => Err(error.to_string()),
+            Ok(()) if succeeded => Ok(()),
+            // WebView2 declined without raising an error.
+            Ok(()) => Err(t(loc, "pdf.invalidPdf")),
+        };
+        // The print's hold on the folder it writes into, let go only now that
+        // it has written: the command may have left long ago.
+        drop(staging);
+        let _ = done.send(outcome);
+        Ok(())
+    }));
+    unsafe { printer.PrintToPdf(PCWSTR(wide.as_ptr()), settings, &handler) }
+        .map_err(|e| e.to_string())
 }
