@@ -157,14 +157,16 @@ export function useExternalChangeWatch(
         } else if (verdict.action === "reload") {
           applyExternalReload(live, handle, stat, verdict.diskContent);
         } else if (verdict.action === "conflict") {
-          // Adopted up front so this tick stays single-shot; whichever way
-          // the dialog resolves, the baseline is already correct.
-          statsRef.current.set(handle, stat);
+          // The baseline stays where it was until the question is answered:
+          // the session stores it, and adopting this version now would make
+          // a restart forget that anything had been asked.
           conflictBusyRef.current = true;
           setConflictRequest({
             id: live.id,
             name: live.name,
             diskContent: verdict.diskContent,
+            handle,
+            stat,
           });
           return;
         }

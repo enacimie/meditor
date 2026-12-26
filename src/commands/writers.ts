@@ -31,6 +31,8 @@ export function createWriters(
     | "docsRef"
     | "statsRef"
     | "conflictBusyRef"
+    | "confirmBusyRef"
+    | "busyOperationRef"
     | "setConflictRequest"
     | "saveQueueRef"
     | "sessionSaveQueueRef"
@@ -42,6 +44,8 @@ export function createWriters(
     docsRef,
     statsRef,
     conflictBusyRef,
+    confirmBusyRef,
+    busyOperationRef,
     setConflictRequest,
     saveQueueRef,
     sessionSaveQueueRef,
@@ -99,6 +103,16 @@ export function createWriters(
     }
   }
 
+  /** Something else owns the screen; a Ctrl+S's own lock does not count. */
+  function cannotAskNow(): boolean {
+    const operation = busyOperationRef.current;
+    return (
+      conflictBusyRef.current ||
+      confirmBusyRef.current ||
+      (operation !== null && operation !== "save")
+    );
+  }
+
   function writeFileOrdered(
     handle: string,
     content: string,
@@ -113,8 +127,8 @@ export function createWriters(
          * The file moved between the watch's last look and this write — the
          * window polling cannot close. Raise the same question the watch
          * raises, with the disk as it is now, and tell the caller the save
-         * did not happen. A question already on screen is left alone; its
-         * answer still governs this buffer.
+         * did not happen. A question or operation already on screen is left
+         * alone: the fingerprint has not moved, so the watch asks later.
          */
         const doc = docsRef.current.find((d) => d.handle === handle);
         if (!doc) throw new Error(t("file.documentUnavailable"));
@@ -122,9 +136,11 @@ export function createWriters(
           try {
             const stat = await backend.documentStat(handle, lang);
             const diskContent = await backend.readDocument(handle, lang);
-            if (stat) statsRef.current.set(handle, stat);
-            conflictBusyRef.current = true;
-            setConflictRequest({ id: doc.id, name: doc.name, diskContent });
+            // Looked at again: two awaits have passed, as in the watch.
+            if (!cannotAskNow()) {
+              conflictBusyRef.current = true;
+              setConflictRequest({ id: doc.id, name: doc.name, diskContent, handle, stat });
+            }
           } catch {
             // Unreadable right now (deleted, provider gone): report the
             // refusal rather than claim a save, and let the watch ask later.
