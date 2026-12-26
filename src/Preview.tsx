@@ -31,7 +31,7 @@ import { LATEX_ENABLED } from "./latexSupport";
 import { blockForLine, markLines } from "./previewSync";
 import type { LineRange } from "./editorSelection";
 import type { PdfOutline } from "./backend/types";
-import { createPrintedOutline } from "./printedOutline";
+import { usePrintedOutline } from "./printedOutline";
 import { footnotesToCalls } from "./pagedFootnotes";
 import { limitFootnotePages } from "./pagedFootnotePages";
 import { useSetAsideWhileHidden } from "./hooks/useSetAsideWhileHidden";
@@ -218,7 +218,7 @@ const Preview = forwardRef<PreviewHandle, Props>(function Preview(
 
   const seqRef = useRef(0);
   const tokenRef = useRef(0);
-  const [printedOutline] = useState(createPrintedOutline);
+  const printedOutline = usePrintedOutline();
   /** A pagination was skipped or interrupted because the pane was hidden. */
   const pendingRef = useRef(false);
   /** Line a sync asked for while the pane had nothing rendered in it. */

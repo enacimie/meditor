@@ -9,7 +9,8 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from "vitest";
 import { act, render, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { createRef } from "react";
+import { createRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { I18nProvider } from "./i18n/I18nProvider";
 import Preview, { type PreviewHandle } from "./Preview";
 import type { PdfOutline } from "./backend/types";
@@ -212,6 +213,34 @@ describe("Preview outline for the PDF", () => {
     await waitFor(() => expect(document.querySelector(".pagedjs_page h1")).toBeTruthy());
     rerender(view("# Después", ref));
     expect(titles(await ref.current!.outline())).toEqual(["Después"]);
+  });
+
+  /*
+   * The preview takes the text in deferred, so an edit is not on its way to the
+   * pages the moment it is made, nor even once React has drawn it. Outside
+   * `act`, which would run all of that before the outline is asked for.
+   */
+  it.each([
+    ["not drawn yet", (edit: () => void) => edit()],
+    ["drawn, its deferred half still to come", (edit: () => void) => flushSync(edit)],
+  ])("waits out an edit made a moment before: %s", async (_when, make) => {
+    holdPagination()();
+    const ref = createRef<PreviewHandle>();
+    let setText!: (text: string) => void;
+    function Typing() {
+      const [text, set] = useState("# Antes");
+      setText = set;
+      return view(text, ref);
+    }
+    render(<Typing />);
+    await waitFor(() => expect(document.querySelector(".pagedjs_page h1")).toBeTruthy());
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    try {
+      make(() => setText("# Después"));
+      expect(titles(await ref.current!.outline())).toEqual(["Después"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("gives up on pages that never come, with no outline", async () => {
