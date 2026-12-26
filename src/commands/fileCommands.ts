@@ -1,6 +1,7 @@
 import type { AppScope } from "../appScope";
 import { backend } from "../backend";
 import { normalizeDoc } from "../documentUtils";
+import { UNKNOWN_STAT } from "../externalChange";
 import {
   showNativeAlert,
   operationNoticeDone,
@@ -177,10 +178,10 @@ export function createFileCommands(
        */
       const live = docsRef.current.find((d) => d.id === id);
       if (!live || live.content !== snapshot) {
-        // Drop the fingerprint rather than adopt it: the next tick has to
-        // re-classify against the buffer as it is now, not believe the disk
-        // matched one it no longer does.
-        statsRef.current.delete(handle);
+        // Forget the fingerprint rather than adopt it: the disk has to be
+        // compared with the buffer as it is now, by the next tick or by the
+        // next save, whichever comes first.
+        statsRef.current.set(handle, UNKNOWN_STAT);
         showNotice(t("op.cancelled"), "info");
         return;
       }
@@ -188,7 +189,7 @@ export function createFileCommands(
       setDocs((prev) => {
         const current = prev.find((d) => d.id === id);
         if (!current || current.content !== snapshot) {
-          statsRef.current.delete(handle);
+          statsRef.current.set(handle, UNKNOWN_STAT);
           return prev;
         }
         return prev.map((d) => (d.id === id ? { ...d, content, dirty: false } : d));
@@ -262,7 +263,12 @@ export function createFileCommands(
        */
       // Nothing to pass: the file dialog wrote this one, so there is no
       // fingerprint travelling back with it and the stat has to be asked for.
-      if (saved.handle) await adoptOwnWrite(saved.handle, null);
+      if (saved.handle) {
+        // Until it can be read: a stat that fails must not leave the next
+        // save unchecked.
+        statsRef.current.set(saved.handle, UNKNOWN_STAT);
+        await adoptOwnWrite(saved.handle, null);
+      }
       void refreshRecent();
       setDocs((prev) =>
         prev.map((d) =>
