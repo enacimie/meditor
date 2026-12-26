@@ -191,6 +191,40 @@ describe("application close guard", () => {
     expect(document.querySelector('[role="alertdialog"]')).toBeNull();
   });
 
+  it("asks over an open dialog, and leaves that one unanswered when cancelled", async () => {
+    await renderAppWithSession(true);
+    fireEvent.keyDown(window, { key: "F2" });
+    const rename = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".rename-overlay");
+      expect(found).toBeTruthy();
+      return found!;
+    });
+
+    let pending!: Promise<void>;
+    act(() => {
+      pending = closeHandlerRef.current!(closeEvent());
+    });
+    const question = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>(".confirm-overlay");
+      expect(found).toBeTruthy();
+      return found!;
+    });
+    expect(Number(question.style.zIndex)).toBeGreaterThan(Number(rename.style.zIndex));
+    expect(question.contains(document.activeElement)).toBe(true);
+
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await act(async () => {
+      await pending;
+    });
+
+    expect(closeCalls().includes("exit_app")).toBe(false);
+    expect(document.querySelector(".confirm-overlay")).toBeNull();
+    // The same dialog, still open, with the focus back inside it.
+    expect(document.querySelector(".rename-overlay")).toBe(rename);
+    expect(rename.classList.contains("closing")).toBe(false);
+    expect(rename.contains(document.activeElement)).toBe(true);
+  });
+
   it("registers the close guard exactly once under StrictMode (no duplicate listeners)", async () => {
     registerCountRef.count = 0;
     await renderAppWithSession(false, { strictMode: true });

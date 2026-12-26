@@ -1,4 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
+import { useDialogStack } from "./useDialogStack";
 
 /**
  * What the Tab trap considers focusable. Disabled controls are out: the
@@ -25,6 +26,10 @@ const FOCUSABLE =
  *
  * Escape also stops propagating: the global handler listens on the window,
  * one node further up, and must not answer a key this dialog has consumed.
+ *
+ * With one dialog over another both listen on the same node, where stopping
+ * the propagation does not reach the sibling, so only the one on top answers:
+ * see useDialogStack.
  */
 export function useDialogKeys(
   panelRef: RefObject<HTMLElement | null>,
@@ -34,9 +39,11 @@ export function useDialogKeys(
   // subscribes once and reads the current one through the ref.
   const escapeRef = useRef(onEscape);
   escapeRef.current = onEscape;
+  const isTop = useDialogStack(panelRef);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!isTop()) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -66,5 +73,5 @@ export function useDialogKeys(
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [panelRef]);
+  }, [panelRef, isTop]);
 }
