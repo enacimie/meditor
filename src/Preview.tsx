@@ -218,8 +218,8 @@ const Preview = forwardRef<PreviewHandle, Props>(function Preview(
 
   const seqRef = useRef(0);
   const tokenRef = useRef(0);
-  /** A pagination was skipped or interrupted because the pane was hidden. */
   const [printedOutline] = useState(createPrintedOutline);
+  /** A pagination was skipped or interrupted because the pane was hidden. */
   const pendingRef = useRef(false);
   /** Line a sync asked for while the pane had nothing rendered in it. */
   const pendingScrollRef = useRef<number | null>(null);
