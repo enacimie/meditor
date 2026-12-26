@@ -74,7 +74,10 @@ function registerHandle(handle: FsFileHandleLike): string {
 }
 
 /**
- * The handle for a file this run already holds, or a new one.
+ * The handle for a file being opened: the one this run already holds, newest
+ * first, or a new one. Save As does not come here: like the desktop it gives the
+ * tab an identity of its own, so two tabs on one file are told apart and the
+ * watch arbitrates between them. The newest is the tab that saved there last.
  *
  * A browser path is a bare name, so the handle is the only identity a web
  * document has: opening the same file twice must reuse its handle for the
@@ -84,7 +87,7 @@ function registerHandle(handle: FsFileHandleLike): string {
  */
 async function registerOrReuseHandle(handle: FsFileHandleLike): Promise<string> {
   if (typeof handle.isSameEntry === "function") {
-    for (const [id, existing] of handles) {
+    for (const [id, existing] of [...handles].reverse()) {
       try {
         if (await handle.isSameEntry(existing)) return id;
       } catch {
@@ -378,7 +381,7 @@ export const webBackend: Backend = {
         path: handle.name || defaultName,
         content,
         dirty: false,
-        handle: await registerOrReuseHandle(handle),
+        handle: registerHandle(handle),
         // The name the picker settled on, not the suggestion: changing the
         // extension in the dialog changes what the document is.
         kind: kindFromName(handle.name || defaultName),
