@@ -12,7 +12,7 @@
 use crate::locale::{parse_locale, t, tf};
 #[cfg(target_os = "windows")]
 use crate::location::write_atomic_bytes;
-use crate::location::{as_path, normalize_location, write_location, MAX_FILE_BYTES};
+use crate::location::{as_path, ask_save_file, normalize_location, write_location, MAX_FILE_BYTES};
 
 // Only the two branches that pick a destination file need this, and neither
 // is compiled on a platform without a PDF path. Left ungated it is an unused
@@ -34,7 +34,6 @@ use std::path::Path;
 use std::sync::mpsc;
 #[cfg(target_os = "windows")]
 use std::time::Duration;
-use tauri_plugin_dialog::DialogExt;
 
 #[cfg(target_os = "windows")]
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -80,19 +79,14 @@ const MAX_PDF_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Save raw PDF bytes from the Typst WASM compiler.
 #[tauri::command]
-pub fn write_pdf_bytes(
+pub async fn write_pdf_bytes(
     app: tauri::AppHandle,
     pdf_bytes: Vec<u8>,
     default_name: String,
     locale: Option<String>,
 ) -> Result<(), String> {
     let loc = parse_locale(locale);
-    let selected = app
-        .dialog()
-        .file()
-        .set_file_name(default_name)
-        .add_filter("PDF", &["pdf"])
-        .blocking_save_file();
+    let selected = ask_save_file(&app, default_name, "PDF", &["pdf"]).await;
     let location = match selected {
         Some(location) => location,
         None => return Ok(()),
@@ -123,19 +117,14 @@ pub fn write_pdf_bytes(
 /// Returns whether a file was written: cancelling the dialog is a normal
 /// outcome, not an error, and the caller must not claim success for it.
 #[tauri::command]
-pub fn write_html_file(
+pub async fn write_html_file(
     app: tauri::AppHandle,
     html: String,
     default_name: String,
     locale: Option<String>,
 ) -> Result<bool, String> {
     let loc = parse_locale(locale);
-    let selected = app
-        .dialog()
-        .file()
-        .set_file_name(default_name)
-        .add_filter("HTML", &["html"])
-        .blocking_save_file();
+    let selected = ask_save_file(&app, default_name, "HTML", &["html"]).await;
     let location = match selected {
         Some(location) => location,
         None => return Ok(false),
@@ -383,12 +372,7 @@ pub async fn export_pdf(
     #[cfg(target_os = "windows")]
     {
         let path = {
-            let selected = app
-                .dialog()
-                .file()
-                .set_file_name(default_name)
-                .add_filter("PDF", &["pdf"])
-                .blocking_save_file();
+            let selected = ask_save_file(&app, default_name, "PDF", &["pdf"]).await;
             match selected {
                 Some(path) => path.into_path().map_err(|e| e.to_string())?,
                 None => return Ok(()),
@@ -445,12 +429,7 @@ pub async fn export_pdf(
     ))]
     {
         let path = {
-            let selected = app
-                .dialog()
-                .file()
-                .set_file_name(default_name)
-                .add_filter("PDF", &["pdf"])
-                .blocking_save_file();
+            let selected = ask_save_file(&app, default_name, "PDF", &["pdf"]).await;
             match selected {
                 Some(path) => path.into_path().map_err(|e| e.to_string())?,
                 None => return Ok(()),
