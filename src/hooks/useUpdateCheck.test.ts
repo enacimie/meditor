@@ -87,6 +87,35 @@ describe("useUpdateCheck", () => {
     expect(result.current.offer).toBeNull();
   });
 
+  it("takes the offer down as soon as Install is chosen, not after the download", async () => {
+    // Left up, it is an invisible alertdialog that owns the keyboard for as
+    // long as the download lasts.
+    let finish!: () => void;
+    const downloading = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const { result } = mount(async () => anUpdate(vi.fn(() => downloading)));
+
+    await act(async () => {
+      await result.current.checkForUpdates();
+    });
+    let installing!: Promise<void>;
+    await act(async () => {
+      installing = result.current.offer!.install();
+    });
+
+    expect(result.current.offer).toBeNull();
+    // Still busy: putting the question away does not end the work.
+    expect(result.current.busy).toBe(true);
+
+    await act(async () => {
+      finish();
+      await installing;
+    });
+    expect(relaunch).toHaveBeenCalled();
+    expect(result.current.busy).toBe(false);
+  });
+
   it("reports a failed check instead of failing quietly", async () => {
     // Offline, GitHub down, or the updater not configured — which is how it
     // ships until the signing keys exist. The user pressed a button and is
