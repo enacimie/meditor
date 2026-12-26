@@ -243,6 +243,21 @@ describe("Preview outline for the PDF", () => {
     }
   });
 
+  it("answers at once when there is nothing to wait for", async () => {
+    holdPagination()();
+    const ref = createRef<PreviewHandle>();
+    render(view("# Uno", ref));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    try {
+      // The first answer comes with the pages; the second finds them there, and
+      // would outlast this test if it were left to the time limit.
+      await ref.current!.outline();
+      expect(titles(await ref.current!.outline())).toEqual(["Uno"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("gives up on pages that never come, with no outline", async () => {
     holdPagination();
     const ref = createRef<PreviewHandle>();
