@@ -305,11 +305,7 @@ export function createFileCommands(
     if (!beginOperation("save")) return;
     try {
       const savedContent = active.content;
-      await writeFileOrdered(
-        active.handle,
-        savedContent,
-        statsRef.current.get(active.handle) ?? undefined,
-      );
+      await writeFileOrdered(active.handle, () => savedContent);
       refreshRecentAfterSave(active.path);
       const id = active.id;
       setDocs((prev) =>
