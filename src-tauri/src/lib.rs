@@ -113,6 +113,7 @@ pub fn run() {
         .plugin(tauri_plugin_fs::init())
         .manage(DocumentRegistry(Mutex::new(HashMap::new())))
         .manage(recent::RecentFiles::default())
+        .manage(session::UnreachableDocuments::default())
         .invoke_handler(tauri::generate_handler![
             document::open_files,
             recent_menu::open_recent,
