@@ -8,9 +8,13 @@
  * visibility gate is mocked true because jsdom has no layout to ask.
  */
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll } from "vitest";
-import { render, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { createRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { I18nProvider } from "./i18n/I18nProvider";
-import Preview from "./Preview";
+import Preview, { type PreviewHandle } from "./Preview";
+import type { PdfOutline } from "./backend/types";
+import { OUTLINE_WAIT_MS } from "./printedOutline";
 
 const h = vi.hoisted(() => ({
   previewers: [] as Array<{
@@ -18,6 +22,9 @@ const h = vi.hoisted(() => ({
     chunker: { stop: ReturnType<typeof vi.fn>; destroy: ReturnType<typeof vi.fn> };
     polisher: { destroy: ReturnType<typeof vi.fn> };
   }>,
+  /** While set, paginating waits for it and then lays the document on one page. */
+  laying: undefined as Promise<void> | undefined,
+  hidden: false,
 }));
 
 vi.mock("pagedjs", () => {
@@ -28,7 +35,11 @@ vi.mock("pagedjs", () => {
     Handler,
     registerHandlers: vi.fn(),
     Previewer: class {
-      preview = vi.fn(async () => {});
+      preview = vi.fn(async (html: string, _styles: unknown, into: HTMLElement) => {
+        if (!h.laying) return;
+        await h.laying;
+        into.innerHTML = `<div class="pagedjs_page"><div class="pagedjs_page_content">${html}</div></div>`;
+      });
       chunker = { stop: vi.fn(), destroy: vi.fn(), pages: [] };
       polisher = { destroy: vi.fn() };
       constructor() {
@@ -39,7 +50,7 @@ vi.mock("pagedjs", () => {
 });
 
 vi.mock("./pagedLifecycle", () => ({
-  isPaginatable: () => true,
+  isPaginatable: () => !h.hidden,
 }));
 
 vi.mock("./TypstPreview", () => ({
@@ -75,6 +86,8 @@ beforeEach(() => {
   }));
   Element.prototype.scrollIntoView = vi.fn();
   h.previewers.length = 0;
+  h.laying = undefined;
+  h.hidden = false;
 });
 
 afterEach(() => {
@@ -157,6 +170,114 @@ describe("Preview document view", () => {
     expect(previewer.chunker.stop.mock.invocationCallOrder[0]).toBeLessThan(
       previewer.polisher.destroy.mock.invocationCallOrder[0],
     );
+  });
+});
+
+describe("Preview outline for the PDF", () => {
+  /** Paginating held back until the returned function is called. */
+  function holdPagination() {
+    let release!: () => void;
+    h.laying = new Promise<void>((resolve) => (release = resolve));
+    return release;
+  }
+
+  const titles = (outline: PdfOutline | null) => outline?.entries.map((entry) => entry.title);
+
+  const view = (value: string, ref: React.Ref<PreviewHandle>) => (
+    <I18nProvider>
+      <Preview ref={ref} value={value} docView kind="markdown" onReverseSync={vi.fn()} />
+    </I18nProvider>
+  );
+
+  const started = (times: number) =>
+    waitFor(() => expect(h.previewers.filter((p) => p.preview.mock.calls.length).length).toBe(times));
+
+  it("waits for the pages being laid out before it reads the headings", async () => {
+    const release = holdPagination();
+    const ref = createRef<PreviewHandle>();
+    render(view("# Uno", ref));
+    await started(1);
+    const read = vi.fn();
+    const reading = Promise.resolve(ref.current!.outline()).then(read);
+    await act(async () => {});
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => release());
+    await reading;
+    expect(titles(read.mock.calls[0][0])).toEqual(["Uno"]);
+  });
+
+  it("waits out an edit not yet paginated, rather than reading the old pages", async () => {
+    holdPagination()();
+    const ref = createRef<PreviewHandle>();
+    const { rerender } = render(view("# Antes", ref));
+    await waitFor(() => expect(document.querySelector(".pagedjs_page h1")).toBeTruthy());
+    rerender(view("# Después", ref));
+    expect(titles(await ref.current!.outline())).toEqual(["Después"]);
+  });
+
+  /*
+   * The preview takes the text in deferred, so an edit is not on its way to the
+   * pages the moment it is made, nor even once React has drawn it. Outside
+   * `act`, which would run all of that before the outline is asked for.
+   */
+  it.each([
+    ["not drawn yet", (edit: () => void) => edit()],
+    ["drawn, its deferred half still to come", (edit: () => void) => flushSync(edit)],
+  ])("waits out an edit made a moment before: %s", async (_when, make) => {
+    holdPagination()();
+    const ref = createRef<PreviewHandle>();
+    let setText!: (text: string) => void;
+    function Typing() {
+      const [text, set] = useState("# Antes");
+      setText = set;
+      return view(text, ref);
+    }
+    render(<Typing />);
+    await waitFor(() => expect(document.querySelector(".pagedjs_page h1")).toBeTruthy());
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    try {
+      make(() => setText("# Después"));
+      expect(titles(await ref.current!.outline())).toEqual(["Después"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("answers at once when there is nothing to wait for", async () => {
+    holdPagination()();
+    const ref = createRef<PreviewHandle>();
+    render(view("# Uno", ref));
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+    try {
+      // The first answer comes with the pages; the second finds them there, and
+      // would outlast this test if it were left to the time limit.
+      await ref.current!.outline();
+      expect(titles(await ref.current!.outline())).toEqual(["Uno"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("gives up on pages that never come, with no outline", async () => {
+    holdPagination();
+    const ref = createRef<PreviewHandle>();
+    render(view("# Uno", ref));
+    await started(1);
+    vi.useFakeTimers();
+    try {
+      const reading = Promise.resolve(ref.current!.outline());
+      await vi.advanceTimersByTimeAsync(OUTLINE_WAIT_MS);
+      expect(await reading).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not wait for a hidden pane, which will not be laid out", async () => {
+    h.hidden = true;
+    const ref = createRef<PreviewHandle>();
+    render(view("# Uno", ref));
+    expect(await ref.current!.outline()).toEqual({ pages: 0, entries: [] });
   });
 });
 

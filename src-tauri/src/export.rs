@@ -333,7 +333,9 @@ pub async fn export_pdf(
     page_height: Option<f64>,
     paper: Option<String>,
     meta: Option<PdfMeta>,
-    outline: Option<Vec<PdfOutlineEntry>>,
+    // Read leniently in `pdf_outline::read`: a strict type here would refuse
+    // the whole export over one bookmark, before the dialog.
+    outline: Option<serde_json::Value>,
 ) -> Result<bool, String> {
     let loc = parse_locale(locale);
     // A caller that supplies both dimensions wants exactly that page — a Marp
@@ -421,7 +423,8 @@ pub async fn export_pdf(
         crate::pdf_meta::add_to_file(loc, &path, meta.as_ref());
         // The headings as bookmarks when `PrintToPdf` printed, which writes
         // none; the DevTools route's own outline is kept.
-        crate::pdf_outline::add_to_file(loc, &path, outline.as_deref());
+        let outline = crate::pdf_outline::read(outline);
+        crate::pdf_outline::add_to_file(loc, &path, outline.as_ref());
         Ok(true)
     }
 
@@ -455,7 +458,8 @@ pub async fn export_pdf(
         // writes; left out, never failed, when they cannot be added.
         crate::pdf_meta::add_to_file(loc, &path, meta.as_ref());
         // The headings as bookmarks, which WebKitGTK never writes.
-        crate::pdf_outline::add_to_file(loc, &path, outline.as_deref());
+        let outline = crate::pdf_outline::read(outline);
+        crate::pdf_outline::add_to_file(loc, &path, outline.as_ref());
         Ok(true)
     }
 }

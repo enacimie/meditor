@@ -30,8 +30,8 @@ import { isMarpDocument } from "./marpDetect";
 import { LATEX_ENABLED } from "./latexSupport";
 import { blockForLine, markLines } from "./previewSync";
 import type { LineRange } from "./editorSelection";
-import type { PdfOutlineEntry } from "./backend/types";
-import { pdfOutline } from "./pdfOutline";
+import type { PdfOutline } from "./backend/types";
+import { usePrintedOutline } from "./printedOutline";
 import { footnotesToCalls } from "./pagedFootnotes";
 import { limitFootnotePages } from "./pagedFootnotePages";
 import { useSetAsideWhileHidden } from "./hooks/useSetAsideWhileHidden";
@@ -77,9 +77,10 @@ export type PreviewHandle = {
   showEditorSelection: (lines: LineRange | null) => void;
   /**
    * The Document view's headings with the pages they landed on, for the PDF's
-   * bookmarks; null anywhere else, where there are no pages to name.
+   * bookmarks, once those are laid out; null anywhere else, where there are no
+   * pages to name, and null if they never settle.
    */
-  outline: () => PdfOutlineEntry[] | null;
+  outline: () => Promise<PdfOutline | null> | null;
 };
 
 type Props = {
@@ -217,6 +218,7 @@ const Preview = forwardRef<PreviewHandle, Props>(function Preview(
 
   const seqRef = useRef(0);
   const tokenRef = useRef(0);
+  const printedOutline = usePrintedOutline();
   /** A pagination was skipped or interrupted because the pane was hidden. */
   const pendingRef = useRef(false);
   /** Line a sync asked for while the pane had nothing rendered in it. */
@@ -358,10 +360,10 @@ const Preview = forwardRef<PreviewHandle, Props>(function Preview(
     },
     outline() {
       if (childHandleRef.current || !docView || !pagedRef.current) return null;
-      return pdfOutline(pagedRef.current);
+      return printedOutline.read(pagedRef.current);
     },
   }),
-  [scrollToLineNow, markEditorSelection, docView]);
+  [scrollToLineNow, markEditorSelection, docView, printedOutline]);
 
   function clearMark() {
     if (markedElRef.current) markedElRef.current.classList.remove("sync-marked");
@@ -442,7 +444,10 @@ const Preview = forwardRef<PreviewHandle, Props>(function Preview(
   useEffect(() => {
     // Typst, LaTeX and Marp previews are handled by their own components —
     // don't fire the markdown/paged.js rendering pipeline for them.
-    if (kind === "typst" || kind === "latex" || isMarp) return;
+    if (kind === "typst" || kind === "latex" || isMarp) {
+      printedOutline.settled();
+      return;
+    }
 
     let cancelled = false;
     let debounceTimer: number | undefined;
@@ -564,10 +569,14 @@ const Preview = forwardRef<PreviewHandle, Props>(function Preview(
             setRenderError(`${t("preview.renderError")} ${message}`);
           }
           console.error("preview:", e);
+        }).finally(() => {
+          // A render given up for a newer one leaves that one to say so.
+          if (!cancelled) printedOutline.settled();
         });
       }, docView ? 250 : 50);
     };
 
+    printedOutline.stale();
     schedule();
     return () => {
       cancelled = true;
@@ -588,6 +597,7 @@ const Preview = forwardRef<PreviewHandle, Props>(function Preview(
     scrollToLineNow,
     markEditorSelection,
     imageSource,
+    printedOutline,
     // Switching the interface theme redraws the diagrams on screen: without
     // this the preview keeps the ones it made for the other theme.
     screenDiagramTheme,

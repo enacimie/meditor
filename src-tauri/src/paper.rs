@@ -515,7 +515,7 @@ mod gtk_print_tests {
             heading(2, "Método", 1, 0.5),
             heading(1, "Dos", 2, 0.1),
         ];
-        let after = after_export(pdf, "gtk", &headings);
+        let after = after_export(pdf, "gtk", 3, &headings);
         let read = bookmarks(&after);
         let shape: Vec<(usize, &str, usize)> = read
             .iter()

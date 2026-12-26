@@ -59,17 +59,23 @@ fn engine_pdf(pages: usize, media_box: [i64; 4], box_on_pages: bool, outline: bo
     bytes
 }
 
+/// What the view sends: `entries`, over `pages` sheets.
+fn on(pages: usize, entries: Vec<PdfOutlineEntry>) -> PdfOutline {
+    PdfOutline { pages, entries }
+}
+
 /// pdf-outline.spec's document as the frontend sends it: a title, three
 /// chapters over four pages, and a heading that skips a level.
-fn chapters() -> Vec<PdfOutlineEntry> {
-    vec![
+fn chapters() -> PdfOutline {
+    let entries = vec![
         heading(1, "Informe de prueba", 0, 0.08),
         heading(1, "Primero", 0, 0.25),
         heading(2, "Uno punto uno", 0, 0.78),
         heading(1, "Segundo", 1, 0.58),
         heading(3, "Detalle", 2, 0.28),
         heading(1, "Tercero", 3, 0.08),
-    ]
+    ];
+    on(4, entries)
 }
 
 fn shape(read: &[(usize, String, usize, Option<f64>)]) -> Vec<(usize, &str, usize)> {
@@ -153,10 +159,13 @@ fn titles_in_any_script() {
     let read = bookmarks(
         &updated(
             &pdf,
-            &[
-                heading(1, "Año Núñez, Ελληνικά", 0, 0.1),
-                heading(2, "Método", 0, 0.5),
-            ],
+            &on(
+                1,
+                vec![
+                    heading(1, "Año Núñez, Ελληνικά", 0, 0.1),
+                    heading(2, "Método", 0, 0.5),
+                ],
+            ),
         )
         .expect("something to add"),
     );
@@ -170,7 +179,7 @@ fn titles_in_any_script() {
 fn keeps_an_outline_the_engine_wrote() {
     let pdf = engine_pdf(2, A4, true, true);
     assert!(
-        updated(&pdf, &[heading(1, "Uno", 0, 0.1)]).is_none(),
+        updated(&pdf, &on(2, vec![heading(1, "Uno", 0, 0.1)])).is_none(),
         "Chromium's own outline stays, and nothing is appended",
     );
 }
@@ -202,13 +211,16 @@ fn leaves_out_the_headings_it_cannot_place() {
     let read = bookmarks(
         &updated(
             &pdf,
-            &[
-                heading(1, "Uno", 0, 0.1),
-                heading(1, "   ", 0, 0.2),
-                heading(2, "Fuera", 5, 0.3),
-                heading(1, "Sin altura", 1, f64::NAN),
-                heading(2, "Más allá", 1, 7.0),
-            ],
+            &on(
+                2,
+                vec![
+                    heading(1, "Uno", 0, 0.1),
+                    heading(1, "   ", 0, 0.2),
+                    heading(2, "Fuera", 5, 0.3),
+                    heading(1, "Sin altura", 1, f64::NAN),
+                    heading(2, "Más allá", 1, 7.0),
+                ],
+            ),
         )
         .expect("something to add"),
     );
@@ -227,7 +239,9 @@ fn leaves_out_the_headings_it_cannot_place() {
 #[test]
 fn takes_the_size_from_the_page_tree_and_off_the_origin() {
     let pdf = engine_pdf(1, [0, 10, 612, 802], false, false);
-    let read = bookmarks(&updated(&pdf, &[heading(1, "Uno", 0, 0.25)]).expect("something to add"));
+    let read = bookmarks(
+        &updated(&pdf, &on(1, vec![heading(1, "Uno", 0, 0.25)])).expect("something to add"),
+    );
     assert!(
         at(read[0].3, 802.0 - 0.25 * 792.0),
         "a quarter of the way down a box from 10 to 802, got {:?}",
@@ -238,9 +252,9 @@ fn takes_the_size_from_the_page_tree_and_off_the_origin() {
 #[test]
 fn adds_nothing_without_headings() {
     let pdf = engine_pdf(1, A4, true, false);
-    assert!(updated(&pdf, &[]).is_none());
+    assert!(updated(&pdf, &on(1, vec![])).is_none());
     assert!(
-        updated(&pdf, &[heading(1, " ", 0, 0.0)]).is_none(),
+        updated(&pdf, &on(1, vec![heading(1, " ", 0, 0.0)])).is_none(),
         "blank is nothing"
     );
 }
@@ -287,7 +301,7 @@ fn goes_on_top_of_the_metadata_and_in_place() {
 
     let before = std::fs::read(&path).expect("the file");
     add_to_file(Locale::En, &path, None);
-    add_to_file(Locale::En, &path, Some(&[]));
+    add_to_file(Locale::En, &path, Some(&on(4, vec![])));
     assert_eq!(
         std::fs::read(&path).expect("the file"),
         before,
@@ -304,4 +318,114 @@ fn goes_on_top_of_the_metadata_and_in_place() {
 
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
+fn counts_everything_under_an_item_however_deep() {
+    let pdf = engine_pdf(1, A4, true, false);
+    let three = vec![
+        heading(1, "Uno", 0, 0.1),
+        heading(2, "Dos", 0, 0.2),
+        heading(3, "Tres", 0, 0.3),
+    ];
+    let updated = updated(&pdf, &on(1, three)).expect("something to add");
+    let document = Document::load_mem(&updated).expect("parses");
+    let count = |title: &str| {
+        document.objects.values().find_map(|object| {
+            let item = object.as_dict().ok()?;
+            let read = lopdf::decode_text_string(item.get(b"Title").ok()?).ok()?;
+            (read == title).then(|| item.get(b"Count").and_then(Object::as_i64).ok())
+        })
+    };
+    assert_eq!(count("Uno"), Some(Some(2)), "both of those under it");
+    assert_eq!(count("Dos"), Some(Some(1)));
+}
+
+/// The items under `parent`, walked forwards by `/Next`, checking the links a
+/// reader follows the other way: `/Parent`, `/Prev` and `/Last`.
+fn check_links(document: &Document, parent: ObjectId) -> usize {
+    let above = document.get_dictionary(parent).expect("an item");
+    let link =
+        |item: &lopdf::Dictionary, key: &[u8]| item.get(key).and_then(Object::as_reference).ok();
+    let (mut at, mut before, mut seen) = (link(above, b"First"), None, 0);
+    while let Some(id) = at {
+        let item = document.get_dictionary(id).expect("a bookmark");
+        assert_eq!(link(item, b"Parent"), Some(parent), "its parent");
+        assert_eq!(link(item, b"Prev"), before, "the one before it");
+        seen += 1 + check_links(document, id);
+        (before, at) = (Some(id), link(item, b"Next"));
+    }
+    assert_eq!(link(above, b"Last"), before, "the last under it");
+    seen
+}
+
+#[test]
+fn links_the_items_both_ways() {
+    let pdf = engine_pdf(1, A4, true, false);
+    // Two under one item, so its first and last are not the same one.
+    let headings = vec![
+        heading(1, "Uno", 0, 0.1),
+        heading(2, "Uno punto uno", 0, 0.2),
+        heading(2, "Uno punto dos", 0, 0.3),
+        heading(1, "Dos", 0, 0.4),
+    ];
+    let document = Document::load_mem(&updated(&pdf, &on(1, headings)).expect("something to add"))
+        .expect("parses");
+    let root = document
+        .catalog()
+        .and_then(|catalog| catalog.get(b"Outlines"))
+        .and_then(Object::as_reference)
+        .expect("an outline");
+    assert_eq!(check_links(&document, root), 4);
+}
+
+#[test]
+fn replaces_an_outline_with_nothing_in_it() {
+    let mut document =
+        Document::load_mem(&engine_pdf(4, A4, true, false)).expect("the engine's PDF");
+    let empty = document.add_object(dictionary! { "Type" => "Outlines", "Count" => 0 });
+    document
+        .catalog_mut()
+        .expect("a catalog")
+        .set("Outlines", empty);
+    let mut pdf = Vec::new();
+    document.save_to(&mut pdf).expect("saved");
+    let updated = updated(&pdf, &chapters()).expect("an empty outline is no outline");
+    assert_eq!(bookmarks(&updated).len(), 6);
+}
+
+#[test]
+fn adds_nothing_to_a_pdf_with_another_number_of_pages() {
+    let pdf = engine_pdf(5, A4, true, false);
+    assert!(
+        updated(&pdf, &chapters()).is_none(),
+        "five sheets for four paged.js pages: the indexes name other pages"
+    );
+}
+
+#[test]
+fn reads_past_what_is_not_a_heading() {
+    let sent = serde_json::json!({
+        "pages": 2,
+        "entries": [
+            { "level": 1, "title": "Uno", "page": 0, "top": 0.1 },
+            { "level": 1, "title": "Sin altura", "page": 0, "top": null },
+            { "level": 900, "title": "Otro", "page": 0, "top": 0.1 },
+            "nada",
+            { "level": 2, "title": "Dos", "page": 1, "top": 0.5 },
+        ],
+    });
+    let outline = read(Some(sent)).expect("an outline");
+    assert_eq!(outline.pages, 2);
+    let titles: Vec<&str> = outline.entries.iter().map(|e| e.title.as_str()).collect();
+    assert_eq!(titles, ["Uno", "Dos"]);
+
+    for sent in [
+        serde_json::json!([]),
+        serde_json::json!({ "entries": [] }),
+        serde_json::json!({ "pages": 1, "entries": "no" }),
+    ] {
+        assert!(read(Some(sent.clone())).is_none(), "{sent} is no outline");
+    }
+    assert!(read(None).is_none());
 }

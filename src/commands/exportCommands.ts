@@ -103,6 +103,9 @@ export function createExportCommands(
           ),
         );
       } else {
+        // The pages the headings landed on, for bookmarks where the engine
+        // writes none. Only the Document view has pages, read once laid out.
+        const outline = (await previewRef.current?.outline()) ?? undefined;
         saved = await withDocumentTitle(pdfTitle(active), () =>
           backend.exportPdf(
             `${base}.pdf`,
@@ -117,9 +120,7 @@ export function createExportCommands(
             // with or every page spills onto the next.
             pageMetrics.paper.id,
             pdfMetadata(active),
-            // The pages the headings landed on, for bookmarks where the
-            // engine writes none. Only the Document view has pages.
-            previewRef.current?.outline() ?? undefined,
+            outline,
           ),
         );
       }
