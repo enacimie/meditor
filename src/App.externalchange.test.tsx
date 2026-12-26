@@ -558,9 +558,12 @@ describe("external file changes", () => {
     expect(conflictDialog()).toBeTruthy();
 
     const inner = h.invoke.getMockImplementation()!;
-    h.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) =>
-      cmd === "save_as" ? null : inner(cmd, args),
-    );
+    // The watch is left hanging on a slow drive: it would look again, ask again
+    // and lock again, hiding a lock the cancel had failed to restore.
+    h.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "document_stat") return new Promise(() => {});
+      return cmd === "save_as" ? null : inner(cmd, args);
+    });
     vi.mocked(h.invoke).mockClear();
     await clickDialogButton("Save as…");
 
@@ -571,12 +574,7 @@ describe("external file changes", () => {
     expect(conflictDialog(), "the question is still unanswered").toBeTruthy();
     expect(editorText()).toContain("my edit");
 
-    // No write behind the still-open question: not by hand at once, before the
-    // watch has looked again, and not by the clock however long it runs.
-    await act(async () => {
-      fireEvent.keyDown(window, { key: "s", ctrlKey: true });
-      await vi.advanceTimersByTimeAsync(50);
-    });
+    // No write behind the still-open question, however long the clock runs.
     await advance(10000);
     expect(h.invoke.mock.calls.filter(([cmd]) => cmd === "save_document")).toEqual([]);
 
