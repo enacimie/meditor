@@ -81,12 +81,13 @@ const MAX_PDF_BYTES: u64 = 128 * 1024 * 1024;
 #[tauri::command]
 pub async fn write_pdf_bytes(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     pdf_bytes: Vec<u8>,
     default_name: String,
     locale: Option<String>,
 ) -> Result<(), String> {
     let loc = parse_locale(locale);
-    let selected = ask_save_file(&app, default_name, "PDF", &["pdf"]).await;
+    let selected = ask_save_file(&window, default_name, "PDF", &["pdf"]).await;
     let location = match selected {
         Some(location) => location,
         None => return Ok(()),
@@ -119,12 +120,13 @@ pub async fn write_pdf_bytes(
 #[tauri::command]
 pub async fn write_html_file(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     html: String,
     default_name: String,
     locale: Option<String>,
 ) -> Result<bool, String> {
     let loc = parse_locale(locale);
-    let selected = ask_save_file(&app, default_name, "HTML", &["html"]).await;
+    let selected = ask_save_file(&window, default_name, "HTML", &["html"]).await;
     let location = match selected {
         Some(location) => location,
         None => return Ok(false),
@@ -318,7 +320,6 @@ pub struct PdfOutlineEntry {
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn export_pdf(
-    app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     default_name: String,
     locale: Option<String>,
@@ -347,7 +348,6 @@ pub async fn export_pdf(
     )))]
     {
         let _ = (
-            app,
             window,
             default_name,
             loc,
@@ -372,7 +372,7 @@ pub async fn export_pdf(
     #[cfg(target_os = "windows")]
     {
         let path = {
-            let selected = ask_save_file(&app, default_name, "PDF", &["pdf"]).await;
+            let selected = ask_save_file(&window, default_name, "PDF", &["pdf"]).await;
             match selected {
                 Some(path) => path.into_path().map_err(|e| e.to_string())?,
                 None => return Ok(()),
@@ -429,7 +429,7 @@ pub async fn export_pdf(
     ))]
     {
         let path = {
-            let selected = ask_save_file(&app, default_name, "PDF", &["pdf"]).await;
+            let selected = ask_save_file(&window, default_name, "PDF", &["pdf"]).await;
             match selected {
                 Some(path) => path.into_path().map_err(|e| e.to_string())?,
                 None => return Ok(()),

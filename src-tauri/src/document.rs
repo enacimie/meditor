@@ -145,6 +145,7 @@ fn saved_document(
 #[tauri::command]
 pub async fn open_files(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     registry: tauri::State<'_, DocumentRegistry>,
     locale: Option<String>,
 ) -> Result<Vec<NativeDocument>, String> {
@@ -153,7 +154,7 @@ pub async fn open_files(
     // fail on Android: the picker returns a content:// URI and `into_path()`
     // rejects one outright.
     let locations = match ask_open_files(
-        &app,
+        &window,
         "Markdown",
         &[
             "md", "markdown", "txt", "typ", "typst", "tex", "latex", "ltx",
@@ -170,6 +171,7 @@ pub async fn open_files(
 #[tauri::command]
 pub async fn save_as(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     content: String,
     default_name: String,
     registry: tauri::State<'_, DocumentRegistry>,
@@ -177,7 +179,7 @@ pub async fn save_as(
 ) -> Result<Option<NativeDocument>, String> {
     let loc = parse_locale(locale);
     let location = match ask_save_file(
-        &app,
+        &window,
         default_name,
         "Markdown",
         &[
