@@ -30,7 +30,9 @@ describe("opening a document", () => {
         activeIdRef: { current: "d1" },
         busyOperationRef: { current: null },
         statsRef,
-        setDocs: vi.fn(),
+        setDocs: (update) => {
+          if (typeof update === "function") update([open]);
+        },
         setActiveId: vi.fn(),
       }),
     );

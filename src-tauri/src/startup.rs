@@ -2,8 +2,8 @@
 //!
 //! A file can reach the application three ways without a dialog: on the
 //! command line, from a second launch that the single-instance plugin hands
-//! back, or from the Finder on macOS. The last of those can arrive before
-//! the frontend is listening, so it is parked here until `cli_files` comes
+//! back, or from the Finder on macOS. The last two can arrive before the
+//! frontend is listening, so they are parked here until `cli_files` comes
 //! looking.
 
 use crate::document::{documents_from_locations, NativeDocument};
@@ -31,23 +31,21 @@ pub fn files_from_args(args: &[String]) -> Vec<PathBuf> {
 /// Files the operating system asked us to open, parked until the frontend
 /// comes to collect them.
 ///
-/// Windows and Linux hand the path over as a process argument, so the
-/// frontend's single startup pull through `cli_files` sees it. macOS instead
-/// delivers an Apple event surfaced as `RunEvent::Opened`, which can fire
-/// before the webview has registered its `open-documents` listener — and an
-/// emitted event nobody hears is gone. Every batch is therefore queued here
-/// too and drained by `cli_files`; on the happy path the document is already
+/// Windows and Linux hand the first launch its path as a process argument,
+/// so the frontend's single startup pull through `cli_files` sees it. A later
+/// launch, and on macOS the Apple event surfaced as `RunEvent::Opened`, can
+/// fire before the webview has registered its `open-documents` listener — and
+/// an emitted event nobody hears is gone. Every such batch is therefore queued
+/// here too and drained by `cli_files`; on the happy path the document is already
 /// open by then and the registry hands back the same handle, so nothing
 /// duplicates. The one cost: a file opened live and closed again reappears
 /// on the next launch — acceptable next to losing the open request outright.
 static PENDING_OPEN_PATHS: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
 
-/// Only Apple platforms produce open requests outside argv; the function
-/// stays compiled everywhere so the parking-lot test can exercise it.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "exercised by tests off macOS")
-)]
+/// Only a desktop is launched a second time or asked to open a file this way;
+/// the function stays compiled everywhere so the parking-lot test can exercise
+/// it.
+#[cfg_attr(mobile, allow(dead_code, reason = "exercised by tests only"))]
 pub fn queue_open_paths<I: IntoIterator<Item = PathBuf>>(paths: I) {
     PENDING_OPEN_PATHS
         .get_or_init(|| Mutex::new(Vec::new()))

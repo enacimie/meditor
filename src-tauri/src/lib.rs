@@ -67,9 +67,12 @@ pub fn run() {
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
         let registry = app.state::<DocumentRegistry>();
-        let locations = startup::files_from_args(&args)
-            .into_iter()
-            .map(FilePath::Path);
+        let files = startup::files_from_args(&args);
+        // Parked as well as sent: a file manager opening several files at
+        // once gets here while the first instance's webview is still loading,
+        // and an event nobody is listening for is gone.
+        startup::queue_open_paths(files.clone());
+        let locations = files.into_iter().map(FilePath::Path);
         let documents = documents_from_locations(app, Locale::En, locations, &registry);
         startup::present_documents(app, documents);
     }));

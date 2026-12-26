@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AppScope } from "../appScope";
@@ -8,20 +8,22 @@ const MAX_PENDING_OPEN_DOCS = 256;
 
 /**
  * Documents the desktop backend hands over while the application is running,
- * as its `open-documents` event: opened at once, or held until the file
- * operation in progress lets go of the lock.
+ * as its `open-documents` event: opened at once, or held until the session is
+ * back and no file operation has the lock.
  */
 export function useExternalOpens(
-  scope: Pick<AppScope, "busyOperationRef" | "pendingOpenDocsRef" | "openPaths">,
+  scope: Pick<AppScope, "ready" | "busyOperationRef" | "pendingOpenDocsRef" | "openPaths">,
 ) {
-  const { busyOperationRef, pendingOpenDocsRef, openPaths } = scope;
+  const { ready, busyOperationRef, pendingOpenDocsRef, openPaths } = scope;
+  // A ref: listening again when `ready` flips would leave a gap to lose one in.
+  const readyRef = useRef(false);
 
   useEffect(() => {
     if (!isTauri()) return;
     let cancelled = false;
     let unlisten: (() => void) | undefined;
     listen<Doc[]>("open-documents", (e) => {
-      if (busyOperationRef.current !== null) {
+      if (!readyRef.current || busyOperationRef.current !== null) {
         pendingOpenDocsRef.current.push(...e.payload);
         if (pendingOpenDocsRef.current.length > MAX_PENDING_OPEN_DOCS) {
           pendingOpenDocsRef.current.splice(
@@ -42,4 +44,13 @@ export function useExternalOpens(
       unlisten?.();
     };
   }, [busyOperationRef, pendingOpenDocsRef, openPaths]);
+
+  // What arrived during start-up waited for this: restoring the session
+  // replaces the whole list.
+  useEffect(() => {
+    if (!ready) return;
+    readyRef.current = true;
+    const pending = pendingOpenDocsRef.current.splice(0);
+    if (pending.length) void openPaths(pending);
+  }, [ready, pendingOpenDocsRef, openPaths]);
 }

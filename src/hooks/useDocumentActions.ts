@@ -31,32 +31,41 @@ export function useDocumentActions({
 
   const mergeDocuments = useCallback((incoming: Doc[]): void => {
     if (!incoming.length) return;
-    const next = [...docsRef.current];
-    const added: Doc[] = [];
-    let activateId = "";
-    for (const incomingDoc of incoming) {
-      const ex = next.find((d) => sameFile(d, incomingDoc));
-      if (ex) {
-        if (!activateId) activateId = ex.id;
-        continue;
+    // Built outside the updater, so that running it twice draws the same ids.
+    const arrivals = incoming.map((d) => ({ ...normalizeDoc(d), id: newId() }));
+    /*
+     * Merged into the list as it will be, not as it last rendered: what
+     * queued the files behind an operation is that operation ending, in the
+     * same tick as its own change to the list -- a new name from Save As, the
+     * text of a reload. Replacing the list from `docsRef` undid it.
+     */
+    setDocs((prev) => {
+      const next = [...prev];
+      const added: Doc[] = [];
+      let activateId = "";
+      for (const doc of arrivals) {
+        const ex = next.find((d) => sameFile(d, doc));
+        if (ex) {
+          if (!activateId) activateId = ex.id;
+          continue;
+        }
+        next.push(doc);
+        added.push(doc);
+        // No open tab holds this handle, so whatever is known of it belongs
+        // to a tab since closed: the web build reuses handles across closes.
+        if (doc.handle) statsRef.current.delete(doc.handle);
+        if (!activateId) activateId = doc.id;
       }
-      const doc = { ...normalizeDoc(incomingDoc), id: newId() };
-      next.push(doc);
-      added.push(doc);
-      // No open tab holds this handle, so whatever is known of it belongs to
-      // a tab since closed: the web build reuses handles across closes.
-      if (doc.handle) statsRef.current.delete(doc.handle);
-      if (!activateId) activateId = doc.id;
-    }
-    // Whatever the backend handed over carries the file's fingerprint with
-    // it; the watch has to start from there, or a writer who types inside
-    // the first poll interval is accused of conflicting with the file they
-    // just opened. Only for the documents added: a tab already open keeps
-    // what it knew, which is what its own buffer came from.
-    seedWatchBaselines(statsRef.current, added);
-    docsRef.current = next;
-    setDocs(next);
-    if (activateId) setActiveId(activateId);
+      // Whatever the backend handed over carries the file's fingerprint with
+      // it; the watch has to start from there, or a writer who types inside
+      // the first poll interval is accused of conflicting with the file they
+      // just opened. Only for the documents added: a tab already open keeps
+      // what it knew, which is what its own buffer came from.
+      seedWatchBaselines(statsRef.current, added);
+      docsRef.current = next;
+      if (activateId) setActiveId(activateId);
+      return next;
+    });
   }, [docsRef, statsRef, setDocs, setActiveId]);
 
   const openPaths = useCallback((documents: Doc[]): Promise<void> => {
