@@ -213,6 +213,19 @@ fn refuse_stale_save(
     }
 }
 
+/// Writes unless the file moved since the fingerprint the buffer came from.
+/// The file is only looked at when there is a fingerprint to compare.
+fn write_unless_stale(
+    expected: Option<&DocumentStat>,
+    current: impl FnOnce() -> Option<DocumentStat>,
+    write: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if expected.is_some() {
+        refuse_stale_save(expected, current().as_ref())?;
+    }
+    write()
+}
+
 #[tauri::command]
 pub fn save_document(
     app: tauri::AppHandle,
@@ -227,11 +240,11 @@ pub fn save_document(
     if content.len() as u64 > MAX_FILE_BYTES {
         return Err(tf(loc, "file.contentTooLarge", &max_file_mib().to_string()));
     }
-    if expected.is_some() {
-        let current = location_stat(&app, &location);
-        refuse_stale_save(expected.as_ref(), current.as_ref())?;
-    }
-    write_location(&app, loc, &location, content.as_bytes())?;
+    write_unless_stale(
+        expected.as_ref(),
+        || location_stat(&app, &location),
+        || write_location(&app, loc, &location, content.as_bytes()),
+    )?;
     /*
      * The fingerprint of what was just written, taken here.
      *
@@ -363,6 +376,40 @@ mod tests {
             kind_from_path(Path::new("paper.md")),
             DocumentKind::Markdown
         );
+    }
+
+    #[test]
+    fn a_refused_save_writes_nothing() {
+        let older = DocumentStat {
+            modified_ms: Some(1000),
+            size: Some(10),
+        };
+        let newer = DocumentStat {
+            modified_ms: Some(2000),
+            size: Some(12),
+        };
+        let mut written = false;
+        let refused = write_unless_stale(
+            Some(&older),
+            || Some(newer.clone()),
+            || {
+                written = true;
+                Ok(())
+            },
+        );
+        assert_eq!(refused, Err("CONFLICT".to_string()));
+        assert!(!written);
+
+        write_unless_stale(
+            Some(&newer),
+            || Some(newer.clone()),
+            || {
+                written = true;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert!(written);
     }
 
     #[test]

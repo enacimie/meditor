@@ -15,7 +15,9 @@ use crate::location::{
 use crate::recent;
 use crate::recent_menu::persist_recent;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tauri::Manager;
 use tauri_plugin_fs::FilePath;
 
@@ -100,6 +102,17 @@ pub struct SessionRestore {
     split: f64,
 }
 
+/// Tabs `load_session` found recorded as attached and could not reattach: a
+/// drive not plugged in, a share out of reach. By id and path, with the
+/// fingerprint the session held.
+///
+/// The next `save_session` gets no handle for them, and without this record it
+/// wrote them as never attached, for good. Only `load_session` adds to it, so
+/// nothing the frontend sends can turn a path of its choosing into one that is
+/// reattached.
+#[derive(Default)]
+pub struct UnreachableDocuments(Mutex<HashMap<(String, String), Option<DocumentStat>>>);
+
 fn default_session_version() -> u32 {
     0
 }
@@ -180,6 +193,7 @@ fn restore_session_path(
 pub fn load_session(
     app: tauri::AppHandle,
     registry: tauri::State<'_, DocumentRegistry>,
+    unreachable: tauri::State<'_, UnreachableDocuments>,
     locale: Option<String>,
 ) -> Result<Option<SessionRestore>, String> {
     let path = session_file_path(&app)?;
@@ -188,17 +202,54 @@ pub fn load_session(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
+    let loc = parse_locale(locale);
+    let Some(session) = restore_session(loc, &registry, &unreachable, &raw)? else {
+        return Ok(None);
+    };
+
+    /*
+     * The documents a restored session brings back belong in the recent list.
+     * Until now nothing put them there: the list was only fed by the open
+     * dialog, the command line and Save as, so someone who never uses the
+     * dialog — because the session already reopens everything — had a menu
+     * section that stayed empty forever.
+     *
+     * `handle.is_some()` is the test, and deliberately not a second one of
+     * its own: `restore_session_path` hands back a handle only when the path
+     * still resolves to a file. Anything else — moved, deleted, or an Android
+     * `content://` URI that never was a path — is exactly what the list must
+     * not offer.
+     *
+     * They go behind whatever is already remembered, so a restart never
+     * reshuffles the menu under a habit.
+     */
+    let restored = restorable_paths(&session.docs);
+    if !restored.is_empty() {
+        if let Some(paths) = app.state::<recent::RecentFiles>().backfill(restored) {
+            persist_recent(&app, loc, &paths);
+        }
+    }
+    Ok(Some(session))
+}
+
+/// `session.json` turned back into tabs, or nothing where it holds none that
+/// can be used.
+fn restore_session(
+    loc: Locale,
+    registry: &DocumentRegistry,
+    unreachable: &UnreachableDocuments,
+    raw: &str,
+) -> Result<Option<SessionRestore>, String> {
     if raw.len() as u64 > MAX_SESSION_BYTES {
         return Ok(None);
     }
-    let stored: StoredSession = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let stored: StoredSession = serde_json::from_str(raw).map_err(|e| e.to_string())?;
     if stored.version != SESSION_VERSION && !LEGACY_SESSION_VERSIONS.contains(&stored.version)
         || stored.docs.is_empty()
     {
         return Ok(None);
     }
     let legacy = LEGACY_SESSION_VERSIONS.contains(&stored.version);
-    let loc = parse_locale(locale);
     let docs = stored
         .docs
         .into_iter()
@@ -220,8 +271,13 @@ pub fn load_session(
                     .map(kind_from_path)
                     .unwrap_or_default()
             });
-            let (path, handle) =
-                restore_session_path(loc, &registry, raw_path.as_deref(), attached || legacy);
+            let trusted = attached || legacy;
+            let (path, handle) = restore_session_path(loc, registry, raw_path.as_deref(), trusted);
+            if trusted && handle.is_none() {
+                if let (Some(path), Ok(mut record)) = (&path, unreachable.0.lock()) {
+                    record.insert((id.clone(), path.clone()), stat.clone());
+                }
+            }
             NativeDocument {
                 id,
                 name,
@@ -237,29 +293,6 @@ pub fn load_session(
             }
         })
         .collect::<Vec<_>>();
-
-    /*
-     * The documents a restored session brings back belong in the recent list.
-     * Until now nothing put them there: the list was only fed by the open
-     * dialog, the command line and Save as, so someone who never uses the
-     * dialog — because the session already reopens everything — had a menu
-     * section that stayed empty forever.
-     *
-     * `handle.is_some()` is the test, and deliberately not a second one of
-     * its own: `restore_session_path` hands back a handle only when the path
-     * still resolves to a file. Anything else — moved, deleted, or an Android
-     * `content://` URI that never was a path — is exactly what the list must
-     * not offer.
-     *
-     * They go behind whatever is already remembered, so a restart never
-     * reshuffles the menu under a habit.
-     */
-    let restored = restorable_paths(&docs);
-    if !restored.is_empty() {
-        if let Some(paths) = app.state::<recent::RecentFiles>().backfill(restored) {
-            persist_recent(&app, loc, &paths);
-        }
-    }
 
     let active_id = if docs.iter().any(|doc| doc.id == stored.active_id) {
         stored.active_id
@@ -309,11 +342,26 @@ pub fn save_session(
     app: tauri::AppHandle,
     input: SessionInput,
     registry: tauri::State<'_, DocumentRegistry>,
+    unreachable: tauri::State<'_, UnreachableDocuments>,
     locale: Option<String>,
 ) -> Result<(), String> {
     let loc = parse_locale(locale);
-    if input.docs.is_empty() {
+    let Some(content) = session_content(loc, &registry, &unreachable, input)? else {
         return Ok(());
+    };
+    let path = session_file_path(&app)?;
+    write_atomic(loc, &path, &content)
+}
+
+/// What `session.json` is to hold, or nothing where there is nothing to keep.
+fn session_content(
+    loc: Locale,
+    registry: &DocumentRegistry,
+    unreachable: &UnreachableDocuments,
+    input: SessionInput,
+) -> Result<Option<String>, String> {
+    if input.docs.is_empty() {
+        return Ok(None);
     }
     let active_id = if input.docs.iter().any(|doc| doc.id == input.active_id) {
         input.active_id
@@ -326,8 +374,17 @@ pub fn save_session(
             return Err(t(loc, "file.docTooLarge"));
         }
         let document_path = document.path.clone();
-        let (path, attached) =
-            stored_path_and_origin(loc, &registry, document.handle, &document_path)?;
+        let (path, mut attached) =
+            stored_path_and_origin(loc, registry, document.handle, &document_path)?;
+        let mut stat = document.stat;
+        // A tab with no handle may still be one this backend could not reach.
+        // The frontend sends no fingerprint for it, so the one loaded is kept.
+        if let (false, Some(path), Ok(record)) = (attached, &path, unreachable.0.lock()) {
+            if let Some(loaded) = record.get(&(document.id.clone(), path.clone())) {
+                attached = true;
+                stat = loaded.clone();
+            }
+        }
         docs.push(StoredDocument {
             id: document.id,
             name: document.name,
@@ -346,7 +403,7 @@ pub fn save_session(
             // to keep — the watch is there — so it travels through rather than
             // being taken again here, which would record the file as it is at
             // shutdown instead of as the buffer knew it.
-            stat: document.stat,
+            stat,
         });
     }
     let stored = StoredSession {
@@ -359,236 +416,8 @@ pub fn save_session(
     if content.len() as u64 > MAX_SESSION_BYTES {
         return Err(t(loc, "file.sessionTooLarge"));
     }
-    let path = session_file_path(&app)?;
-    write_atomic(loc, &path, &content)
+    Ok(Some(content))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    // The registry is built by hand here, which is the one place outside
-    // `location.rs` that needs its innards.
-    use std::collections::HashMap;
-    use std::sync::Mutex;
-
-    /// A document as the session restore builds them, with only the two
-    /// fields `restorable_paths` reads spelled out.
-    fn restored_doc(path: Option<&str>, handle: Option<&str>) -> NativeDocument {
-        NativeDocument {
-            id: "1".into(),
-            name: "document.md".into(),
-            path: path.map(str::to_owned),
-            content: String::new(),
-            dirty: false,
-            handle: handle.map(str::to_owned),
-            kind: DocumentKind::Markdown,
-            stat: None,
-        }
-    }
-
-    #[test]
-    fn only_a_document_still_attached_to_its_file_is_worth_remembering() {
-        // A restored tab whose file moved, changed or was deleted comes back
-        // without a handle. Offering it in a menu that promises to reopen
-        // things is offering a door that does not open.
-        let docs = [
-            restored_doc(Some("/work/attached.md"), Some("h1")),
-            restored_doc(Some("/work/moved.md"), None),
-            restored_doc(None, None),
-        ];
-        assert_eq!(
-            restorable_paths(&docs),
-            [PathBuf::from("/work/attached.md")],
-        );
-    }
-
-    #[test]
-    fn a_document_with_no_path_is_not_remembered_even_with_a_handle() {
-        // Belt and braces: a handle without a path cannot name a file, and
-        // unwrapping one would be the bug this asserts against.
-        let docs = [restored_doc(None, Some("h1"))];
-        assert!(restorable_paths(&docs).is_empty());
-    }
-
-    #[test]
-    fn a_session_carries_the_file_fingerprint_both_ways() {
-        /*
-         * The join between the two halves of the fix.
-         *
-         * Reattaching the file is what lets the watch see it at all; the
-         * fingerprint is what lets the watch tell "the writer had unsaved
-         * work" from "something else wrote this while we were away". The
-         * second only works if it survives the session file, and nothing else
-         * here would notice if it stopped.
-         */
-        let stat = DocumentStat {
-            modified_ms: Some(1_726_000_000_000),
-            size: Some(4096),
-        };
-        let stored = StoredSession {
-            version: default_session_version(),
-            docs: vec![StoredDocument {
-                id: "1".into(),
-                name: "document.md".into(),
-                path: Some("/tmp/document.md".into()),
-                content: "hello".into(),
-                dirty: true,
-                kind: Some(DocumentKind::Markdown),
-                stat: Some(stat.clone()),
-                attached: true,
-            }],
-            active_id: "1".into(),
-            split: 50.0,
-        };
-
-        let json = serde_json::to_string(&stored).unwrap();
-        let back: StoredSession = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.docs[0].stat, Some(stat));
-
-        // And a session written by a build that kept none still loads, with
-        // nothing to compare against rather than a refusal.
-        let older = r#"{"version":1,"docs":[{"id":"1","name":"d.md","path":null,
-            "content":"hello","dirty":false}],"activeId":"1","split":50.0}"#;
-        let older: StoredSession = serde_json::from_str(older).unwrap();
-        assert_eq!(older.docs[0].stat, None);
-    }
-
-    #[test]
-    fn restores_a_handle_for_a_file_that_is_there_however_it_changed() {
-        let root =
-            std::env::temp_dir().join(format!("meditor-session-test-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join("document.md");
-        std::fs::write(&path, "same").unwrap();
-        let registry = DocumentRegistry(Mutex::new(HashMap::new()));
-
-        let (restored_path, handle) =
-            restore_session_path(Locale::En, &registry, path.to_str(), true);
-        // `normalize_path` canonicalizes existing files, which resolves
-        // symlinks (macOS /var → /private/var) and Windows `\\?\` prefixes.
-        let expected = std::fs::canonicalize(&path).unwrap();
-        assert_eq!(restored_path, Some(expected.to_string_lossy().into_owned()));
-        assert!(handle.is_some());
-
-        /*
-         * The assertion that used to say the opposite, and is the whole of
-         * this change.
-         *
-         * A file edited by something else while meditor was closed came back
-         * with its path and no handle — and the external-change watch skips a
-         * document that has none, so it was never watched again. Not after
-         * three seconds, not after a restart, because the comparison that
-         * dropped the handle failed identically every time. Reattaching is
-         * what lets the watch see the file and either reload it or ask.
-         */
-        std::fs::write(&path, "changed by somebody else").unwrap();
-        let (_, changed_handle) = restore_session_path(Locale::En, &registry, path.to_str(), true);
-        assert!(
-            changed_handle.is_some(),
-            "a file that is still there is still ours to watch"
-        );
-
-        // Gone is a different thing: there is nothing to attach to, and the
-        // next save has to ask where to put it.
-        std::fs::remove_file(&path).unwrap();
-        let (gone_path, gone_handle) =
-            restore_session_path(Locale::En, &registry, path.to_str(), true);
-        assert!(
-            gone_handle.is_none(),
-            "a file that is gone cannot be saved to"
-        );
-        assert!(gone_path.is_some(), "but its name is still worth showing");
-
-        // A directory is not a document either, however well it resolves.
-        let (_, dir_handle) = restore_session_path(Locale::En, &registry, root.to_str(), true);
-        assert!(
-            dir_handle.is_none(),
-            "a directory is not a file to reattach"
-        );
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn a_path_the_frontend_named_without_a_handle_never_becomes_one() {
-        /*
-         * The attack this gate exists to stop: `save_session` with a path and
-         * no handle, then `load_session`, used to mint a registry handle for
-         * any file on disk — read it with `read_document`, overwrite it with
-         * `save_document`, no dialog anywhere. The registry's whole purpose is
-         * that the web layer cannot name a file it was never given, and a
-         * session that reattached unvouched paths handed that boundary back.
-         */
-        let root =
-            std::env::temp_dir().join(format!("meditor-session-attack-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        let secret = root.join("id_rsa");
-        std::fs::write(&secret, "private").unwrap();
-        let registry = DocumentRegistry(Mutex::new(HashMap::new()));
-
-        let (path, handle) = restore_session_path(Locale::En, &registry, secret.to_str(), false);
-        assert!(handle.is_none(), "a claim is not a grant");
-        assert!(path.is_some(), "but the name is still worth showing");
-        assert!(
-            registry.0.lock().unwrap().is_empty(),
-            "nothing was registered behind the gate"
-        );
-
-        // The same path, vouched for by the backend, does reattach: the gate
-        // distinguishes the origin, not the file.
-        let (_, vouched) = restore_session_path(Locale::En, &registry, secret.to_str(), true);
-        assert!(vouched.is_some());
-
-        let _ = std::fs::remove_dir_all(root);
-    }
-
-    #[test]
-    fn only_a_live_registry_handle_vouches_for_a_stored_path() {
-        let registry = DocumentRegistry(Mutex::new(HashMap::new()));
-        let handle = register_normalized(
-            Locale::En,
-            &registry,
-            FilePath::Path(PathBuf::from("/work/document.md")),
-        )
-        .unwrap();
-
-        // With the handle, the stored path is the registry's own — not the
-        // frontend's, which could differ — and it is vouched for.
-        let (path, attached) = stored_path_and_origin(
-            Locale::En,
-            &registry,
-            Some(handle),
-            &Some("/elsewhere/claim.md".into()),
-        )
-        .unwrap();
-        assert_eq!(path, Some("/work/document.md".into()));
-        assert!(attached);
-
-        // Without one, the frontend's path travels as display only.
-        let (path, attached) =
-            stored_path_and_origin(Locale::En, &registry, None, &Some("/any/claim.md".into()))
-                .unwrap();
-        assert_eq!(path, Some("/any/claim.md".into()));
-        assert!(!attached);
-
-        // A handle the registry does not know is an error, not a stored path.
-        assert!(stored_path_and_origin(
-            Locale::En,
-            &registry,
-            Some("h-unknown".into()),
-            &Some("/any/claim.md".into()),
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn a_session_without_the_flag_loads_with_it_false() {
-        // Version 4 documents written without the field (none are, but serde
-        // must not refuse one) default to unvouched — the safe direction.
-        let raw = r#"{"version":4,"docs":[{"id":"1","name":"d.md",
-            "path":"/tmp/d.md","content":"x","dirty":false}],
-            "activeId":"1","split":50.0}"#;
-        let stored: StoredSession = serde_json::from_str(raw).unwrap();
-        assert!(!stored.docs[0].attached);
-    }
-}
+mod tests;

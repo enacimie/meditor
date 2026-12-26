@@ -419,21 +419,27 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn atomic_write_does_not_follow_a_planted_temp_symlink() {
-        // The old fixed `.name.tmp` name, pre-planted as a symlink by someone
-        // who can write the directory: fs::write would have followed it and
-        // overwritten its target with the document's bytes.
+        // Someone who can write the directory plants the temporary's name as a
+        // symlink: an ordinary create would follow it and overwrite its target
+        // with the document's bytes. The name is the pid and a counter, so
+        // every one the write can reach is planted, more than it will retry
+        // and enough for whatever other tests draw from the counter meanwhile.
         let root =
             std::env::temp_dir().join(format!("meditor-symlink-test-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("document.md");
         let victim = root.join("victim");
         std::fs::write(&victim, "untouched").unwrap();
-        std::os::unix::fs::symlink(&victim, root.join(".document.md.tmp.md")).unwrap();
+        let next = NEXT_HANDLE.load(Ordering::Relaxed);
+        for counter in next..next + 1000 {
+            let name = format!(".document.md.{}.{}.tmp.md", std::process::id(), counter);
+            std::os::unix::fs::symlink(&victim, root.join(name)).unwrap();
+        }
 
-        write_atomic(Locale::En, &path, "saved").unwrap();
+        assert!(write_atomic(Locale::En, &path, "saved").is_err());
 
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "saved");
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+        assert!(!path.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 
