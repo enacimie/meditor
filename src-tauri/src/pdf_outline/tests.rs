@@ -361,15 +361,22 @@ fn check_links(document: &Document, parent: ObjectId) -> usize {
 
 #[test]
 fn links_the_items_both_ways() {
-    let pdf = engine_pdf(4, A4, true, false);
-    let document =
-        Document::load_mem(&updated(&pdf, &chapters()).expect("something to add")).expect("parses");
+    let pdf = engine_pdf(1, A4, true, false);
+    // Two under one item, so its first and last are not the same one.
+    let headings = vec![
+        heading(1, "Uno", 0, 0.1),
+        heading(2, "Uno punto uno", 0, 0.2),
+        heading(2, "Uno punto dos", 0, 0.3),
+        heading(1, "Dos", 0, 0.4),
+    ];
+    let document = Document::load_mem(&updated(&pdf, &on(1, headings)).expect("something to add"))
+        .expect("parses");
     let root = document
         .catalog()
         .and_then(|catalog| catalog.get(b"Outlines"))
         .and_then(Object::as_reference)
         .expect("an outline");
-    assert_eq!(check_links(&document, root), 6);
+    assert_eq!(check_links(&document, root), 4);
 }
 
 #[test]
