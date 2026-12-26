@@ -460,6 +460,8 @@ export const webBackend: Backend = {
     // outline have nowhere to go: the browser writes the PDF, and there is no
     // after.
     window.print();
+    // Whether the reader saved or closed that dialog is not told to the page.
+    return true;
   },
 
   /*
@@ -478,6 +480,7 @@ export const webBackend: Backend = {
       throw new Error(message(locale, "pdf.invalidPdf"));
     }
     downloadBlob(new Blob([pdfBytes.slice()], { type: "application/pdf" }), defaultName);
+    return true;
   },
 
   async writeHtmlFile(html, defaultName) {

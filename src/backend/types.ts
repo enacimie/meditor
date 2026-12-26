@@ -153,6 +153,10 @@ export type Backend = {
     bytes: Uint8Array,
     locale: string,
   ): Promise<{ relPath: string } | null>;
+  /**
+   * False when the save dialog was closed without a file, which the caller
+   * must not report as a success. The web build cannot tell and says true.
+   */
   exportPdf(
     defaultName: string,
     locale: string,
@@ -179,7 +183,7 @@ export type Backend = {
      * PDF's bookmarks where the engine wrote none.
      */
     outline?: PdfOutlineEntry[],
-  ): Promise<void>;
+  ): Promise<boolean>;
   /**
    * Print what is on screen.
    *
@@ -188,11 +192,12 @@ export type Backend = {
    * its own on top. Same signal `exportPdf` takes, for the same reason.
    */
   printDocument(locale: string, paged: boolean, paper?: string): Promise<void>;
+  /** False when cancelled, as `exportPdf`. */
   writePdfBytes(
     pdfBytes: Uint8Array,
     defaultName: string,
     locale: string,
-  ): Promise<void>;
+  ): Promise<boolean>;
   writeHtmlFile(html: string, defaultName: string, locale: string): Promise<boolean>;
   alert(message: string, locale: string): Promise<void>;
   exitApp(): Promise<void>;

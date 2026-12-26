@@ -78,18 +78,20 @@ pub(crate) use webview2::start_print_to_pdf;
 const MAX_PDF_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Save raw PDF bytes from the Typst WASM compiler.
+///
+/// Returns whether a file was written, as `write_html_file` below does.
 #[tauri::command]
 pub async fn write_pdf_bytes(
     app: tauri::AppHandle,
     pdf_bytes: Vec<u8>,
     default_name: String,
     locale: Option<String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let loc = parse_locale(locale);
     let selected = ask_save_file(&app, default_name, "PDF", &["pdf"]).await;
     let location = match selected {
         Some(location) => location,
-        None => return Ok(()),
+        None => return Ok(false),
     };
     let location = normalize_location(loc, location)?;
     if let Some(parent) = as_path(&location).and_then(Path::parent) {
@@ -109,7 +111,8 @@ pub async fn write_pdf_bytes(
     if pdf_bytes.len() < 5 || &pdf_bytes[..5] != b"%PDF-" {
         return Err(t(loc, "pdf.invalidPdf"));
     }
-    write_location(&app, loc, &location, &pdf_bytes)
+    write_location(&app, loc, &location, &pdf_bytes)?;
+    Ok(true)
 }
 
 /// Save a self-contained HTML export produced by the frontend.
@@ -305,6 +308,8 @@ pub struct PdfOutlineEntry {
 /// out its own A4 pages complete with margins. Asking the printer for margins
 /// on top of that insets every page twice and spills each one onto a second
 /// sheet, so the export gains a blank page for every real one.
+///
+/// Returns whether a file was written: false when the dialog was cancelled.
 /*
  * Ten arguments, and clippy is right that it is a lot.
  *
@@ -328,7 +333,7 @@ pub async fn export_pdf(
     paper: Option<String>,
     meta: Option<PdfMeta>,
     outline: Option<Vec<PdfOutlineEntry>>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let loc = parse_locale(locale);
     // A caller that supplies both dimensions wants exactly that page — a Marp
     // slide — instead of the A4 the two platform paths otherwise impose.
@@ -375,7 +380,7 @@ pub async fn export_pdf(
             let selected = ask_save_file(&app, default_name, "PDF", &["pdf"]).await;
             match selected {
                 Some(path) => path.into_path().map_err(|e| e.to_string())?,
-                None => return Ok(()),
+                None => return Ok(false),
             }
         };
         let path = normalize_path(loc, &path)?;
@@ -417,7 +422,7 @@ pub async fn export_pdf(
         // The headings as bookmarks when `PrintToPdf` printed, which writes
         // none; the DevTools route's own outline is kept.
         crate::pdf_outline::add_to_file(loc, &path, outline.as_deref());
-        Ok(())
+        Ok(true)
     }
 
     #[cfg(any(
@@ -432,7 +437,7 @@ pub async fn export_pdf(
             let selected = ask_save_file(&app, default_name, "PDF", &["pdf"]).await;
             match selected {
                 Some(path) => path.into_path().map_err(|e| e.to_string())?,
-                None => return Ok(()),
+                None => return Ok(false),
             }
         };
         let path = normalize_path(loc, &path)?;
@@ -451,6 +456,6 @@ pub async fn export_pdf(
         crate::pdf_meta::add_to_file(loc, &path, meta.as_ref());
         // The headings as bookmarks, which WebKitGTK never writes.
         crate::pdf_outline::add_to_file(loc, &path, outline.as_deref());
-        Ok(())
+        Ok(true)
     }
 }
