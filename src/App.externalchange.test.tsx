@@ -571,7 +571,12 @@ describe("external file changes", () => {
     expect(conflictDialog(), "the question is still unanswered").toBeTruthy();
     expect(editorText()).toContain("my edit");
 
-    // No write behind the still-open question, however long the clock runs.
+    // No write behind the still-open question: not by hand at once, before the
+    // watch has looked again, and not by the clock however long it runs.
+    await act(async () => {
+      fireEvent.keyDown(window, { key: "s", ctrlKey: true });
+      await vi.advanceTimersByTimeAsync(50);
+    });
     await advance(10000);
     expect(h.invoke.mock.calls.filter(([cmd]) => cmd === "save_document")).toEqual([]);
 
