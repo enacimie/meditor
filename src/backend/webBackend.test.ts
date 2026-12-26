@@ -139,8 +139,13 @@ describe("webBackend files without the File System Access API", () => {
       /valid PDF/,
     );
     const ok = new TextEncoder().encode("%PDF-1.7 rest");
-    await webBackend.writePdfBytes(ok, "doc.pdf", "en");
+    // True, and so is printing: a page is never told whether the reader saved
+    // or cancelled, so the web build goes on reporting the export.
+    await expect(webBackend.writePdfBytes(ok, "doc.pdf", "en")).resolves.toBe(true);
     expect(HTMLAnchorElement.prototype.click).toHaveBeenCalledTimes(1);
+    window.print = vi.fn();
+    await expect(webBackend.exportPdf("doc.pdf", "en", true)).resolves.toBe(true);
+    expect(window.print).toHaveBeenCalledTimes(1);
   });
 });
 
