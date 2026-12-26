@@ -241,8 +241,10 @@ describe("sanitizeSvg", () => {
     });
 
     it("a comment cannot end early and leave markup behind", () => {
+      // `<!-->` is a whole comment to the HTML parser and the opening of one
+      // to the XML parser.
       const div = reparse(
-        '<svg xmlns="http://www.w3.org/2000/svg"><!--!><img src=x onerror=alert(1)>--><rect /></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg"><!--><img src=x onerror=alert(1)>--><rect /></svg>',
       );
       expect(div.querySelector("img")).toBeNull();
       expect(div.querySelector("rect")).toBeTruthy();
@@ -361,5 +363,141 @@ describe("sanitizeSvg", () => {
         expect(output, attributes).not.toContain("stroke=");
       }
     });
+  });
+});
+
+/*
+ * A `<style>` used to be kept as it came once its text had passed, and
+ * `textContent` does not read a comment or an instruction: the check saw an
+ * empty sheet and the rest went out verbatim, attributes included.
+ */
+describe("sanitizeSvg, inside a <style>", () => {
+  const wrap = (inner: string) =>
+    sanitizeSvg(`<svg xmlns="http://www.w3.org/2000/svg">${inner}<rect /></svg>`);
+  const reparsed = (inner: string) => {
+    const div = document.createElement("div");
+    div.innerHTML = wrap(inner);
+    return div;
+  };
+
+  it.each([
+    ["a comment", "<style><!--><img src=x onerror=alert(1)>--></style>"],
+    ["an instruction", "<style><?x > <img src=x onerror=alert(1)> ?></style>"],
+    ["a comment beside rules", "<style>rect{fill:red}<!--><img src=x onerror=alert(1)>--></style>"],
+    ["a child element", '<style>rect{fill:red}<image href="x" data-evil="1" /></style>'],
+  ])("keeps nothing but text: %s", (_what, inner) => {
+    const div = reparsed(inner);
+    expect(div.querySelector("img")).toBeNull();
+    expect(div.querySelector("style *")).toBeNull();
+    expect(div.innerHTML).not.toContain("onerror");
+    expect(div.innerHTML).not.toContain("data-evil");
+  });
+
+  it("keeps the rules that were around what it dropped", () => {
+    expect(wrap("<style>rect{fill:red}<!--x-->g{fill:blue}</style>")).toContain(
+      "<style>rect{fill:red}g{fill:blue}</style>",
+    );
+  });
+
+  it("filters the element's own attributes like any other's", () => {
+    const output = wrap('<style type="text/css" data-evil="1" nonce="n">rect{fill:red}</style>');
+    expect(output).toContain('<style type="text/css">rect{fill:red}</style>');
+  });
+
+  it.each(["<style />", "<style></style>", "<style>  </style>", "<style><!--x--></style>"])(
+    "removes a sheet with nothing in it: %s",
+    (inner) => {
+      expect(wrap(inner)).not.toContain("style");
+    },
+  );
+});
+
+/*
+ * `<title>` and `<desc>` are where the HTML parser goes back to reading HTML.
+ * An element inside one is an HTML element: a `<style/>` there never closes,
+ * and everything after it, text nodes included, is its stylesheet.
+ */
+describe("sanitizeSvg, inside <title> and <desc>", () => {
+  const reparsed = (inner: string) => {
+    const div = document.createElement("div");
+    div.innerHTML = sanitizeSvg(`<svg xmlns="http://www.w3.org/2000/svg">${inner}</svg>`);
+    return div;
+  };
+
+  it.each(["title", "desc"])("lets no element into <%s>, and keeps its words", (tag) => {
+    const div = reparsed(
+      `<${tag}>A <style></style><g><a href="#x">chart</a></g></${tag}>` +
+        "<text>*{display:none}</text>",
+    );
+    expect(div.querySelector("style")).toBeNull();
+    expect(div.querySelector(`${tag} *`)).toBeNull();
+    expect(div.querySelector(tag)?.textContent).toBe("A chart");
+    expect(div.querySelector("text")?.textContent).toBe("*{display:none}");
+  });
+});
+
+describe("sanitizeSvg, CSS read as the browser reads it", () => {
+  const withStyle = (css: string) =>
+    sanitizeSvg(`<svg xmlns="http://www.w3.org/2000/svg"><style>${css}</style><rect /></svg>`);
+
+  // A literal CR LF is folded by the XML parser; written as references it
+  // arrives whole, and CSS still reads the pair as the one space that ends a
+  // hex escape.
+  it.each([
+    [".a{background:u\\72&#13;&#10;l(https://evil.test/x)}"],
+    ["@\\69&#13;&#10;mport 'https://evil.test/x.css';"],
+    [".a{background:u\\72&#13;l(https://evil.test/x)}"],
+    [".a{background:u\\72&#12;l(https://evil.test/x)}"],
+  ])("takes CR LF, CR and FF for one space: %s", (css) => {
+    expect(withStyle(css)).not.toContain("<style");
+  });
+
+  it.each(["\\110000 ", "\\ffffff", "\\0 ", "\\d800 "])(
+    "reads the escape %s, which names no character, without failing",
+    (escape) => {
+      expect(withStyle(`.a::before{content:"${escape}"}`)).toContain("<style");
+      expect(
+        sanitizeSvg(`<svg xmlns="http://www.w3.org/2000/svg"><path fill="${escape}" /></svg>`),
+      ).toContain("<path");
+    },
+  );
+
+  it.each([
+    '.a{background-image:image-set("https://evil.test/x.png" 1x)}',
+    ".a{background-image:-webkit-image-set('//evil.test/x.png' 1x)}",
+    '.a{--u:"https://evil.test/x.png";background-image:image-set(var(--u) 1x)}',
+    '.a{background-image:image\\2d set("https://evil.test/x.png" 1x)}',
+  ])("refuses image-set(), which fetches a bare string: %s", (css) => {
+    expect(withStyle(css)).not.toContain("<style");
+    expect(
+      sanitizeSvg(
+        `<svg xmlns="http://www.w3.org/2000/svg"><path style='${css.slice(3, -1).replace(/'/g, "&apos;")}' /></svg>`,
+      ),
+    ).not.toContain("style=");
+  });
+});
+
+// An `<a>` is followed when clicked, so what another element may point at is
+// not for it: only a place in the same document.
+describe("sanitizeSvg, where a link may lead", () => {
+  const wrap = (inner: string) =>
+    sanitizeSvg(
+      `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">${inner}</svg>`,
+    );
+
+  it.each(["url(#x)", "data:image/png;base64,AAAA", "page.html", "https://evil.test/"])(
+    "drops %s and keeps the label",
+    (href) => {
+      for (const name of ["href", "xlink:href"]) {
+        const output = wrap(`<a ${name}="${href}"><text>label</text></a>`);
+        expect(output).not.toContain("href");
+        expect(output).toContain("<a><text>label</text></a>");
+      }
+    },
+  );
+
+  it("keeps a fragment", () => {
+    expect(wrap('<a href="#note"><text>n</text></a>')).toContain('href="#note"');
+    expect(wrap('<a xlink:href="#"><text>n</text></a>')).toContain('xlink:href="#"');
   });
 });

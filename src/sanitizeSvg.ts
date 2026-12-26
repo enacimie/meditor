@@ -143,9 +143,13 @@ const PAINT_ATTRIBUTES = new Set(["fill", "stroke"]);
  * one way CSS here can become script. `>` on its own opens nothing, and it is
  * the CSS child combinator, so it is not on the list -- blocking it threw away
  * whole stylesheets over an ordinary selector.
+ *
+ * `image-set()` is on it because it fetches a bare string, `image-set("x.png"
+ * 1x)`, or one a `var()` hands it, and neither is a `url()` the checks below
+ * would see. No diagram or Typst page is drawn with it.
  */
 const CSS_DANGEROUS_RE =
-  /(?:@import|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:|<)/i;
+  /(?:@import|expression\s*\(|javascript\s*:|-moz-binding|behavior\s*:|image-set\s*\(|<)/i;
 
 /** Any `url()` at all, for the places where none is allowed. */
 const CSS_ANY_URL_RE = /url\s*\(/i;
@@ -170,15 +174,17 @@ const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|gif|webp);base64,[a-z0-9+/
  * `<use>` would bring its content into this document instead.
  */
 const SVG_DATA_URI_RE = /^data:image\/svg\+xml;base64,[a-z0-9+/=]+$/i;
-const IMAGE_SOURCE_ATTRIBUTES = new Set(["href", "xlink:href"]);
+const HREF_ATTRIBUTES = new Set(["href", "xlink:href"]);
 
 function isSafeReference(value: string, tag: string, name: string): boolean {
   const normalized = value.trim();
+  // A link is followed when clicked, so it may only lead within the page.
+  if (tag === "a" && HREF_ATTRIBUTES.has(name)) return normalized.startsWith("#");
   return (
     normalized.startsWith("#") ||
     /^url\(\s*#[^)\s]+\s*\)$/i.test(normalized) ||
     RASTER_DATA_URI_RE.test(normalized) ||
-    (tag === "image" && IMAGE_SOURCE_ATTRIBUTES.has(name) && SVG_DATA_URI_RE.test(normalized))
+    (tag === "image" && HREF_ATTRIBUTES.has(name) && SVG_DATA_URI_RE.test(normalized))
   );
 }
 
@@ -200,9 +206,19 @@ function isSafeReference(value: string, tag: string, name: string): boolean {
  * a string (`"\22"`) would change where the string ends.
  */
 function decodeCssEscapes(text: string): string {
-  return text.replace(/\\(?:([0-9a-fA-F]{1,6})[ \t\r\n\f]?|([^\n]))/g, (_, hex, ch) =>
-    hex ? String.fromCodePoint(parseInt(hex, 16)) : ch,
+  // CSS reads CR, CR LF and FF as one newline before anything else, so the
+  // pair is the single space that may end a hex escape.
+  const lines = text.replace(/\r\n?|\f/g, "\n");
+  return lines.replace(/\\(?:([0-9a-fA-F]{1,6})[ \t\n]?|([^\n]))/g, (_, hex, ch) =>
+    hex ? codePoint(parseInt(hex, 16)) : ch,
   );
+}
+
+/** As CSS has it: an escape that names no character is U+FFFD. */
+function codePoint(code: number): string {
+  return code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)
+    ? "\uFFFD"
+    : String.fromCodePoint(code);
 }
 
 function isSafeCss(value: string): boolean {
@@ -243,13 +259,6 @@ function sanitizeElement(element: Element, options: SanitizeSvgOptions): void {
     return;
   }
 
-  if (tag === "style") {
-    const css = element.textContent ?? "";
-    if (!isSafeStylesheetCss(css)) element.remove();
-    else if (options.scopeStylesTo) element.textContent = scopeCss(css, options.scopeStylesTo);
-    return;
-  }
-
   for (const attribute of Array.from(element.attributes)) {
     const name = attribute.name.toLowerCase();
     const value = attribute.value;
@@ -263,6 +272,29 @@ function sanitizeElement(element: Element, options: SanitizeSvgOptions): void {
     ) {
       element.removeAttribute(attribute.name);
     }
+  }
+
+  if (tag === "style") {
+    /*
+     * What is checked is what is kept: `textContent` does not read a comment
+     * or a processing instruction, so the element is left with one text node
+     * holding what was read, and nothing that was not.
+     */
+    const css = element.textContent ?? "";
+    if (!css.trim() || !isSafeStylesheetCss(css)) element.remove();
+    else element.textContent = options.scopeStylesTo ? scopeCss(css, options.scopeStylesTo) : css;
+    return;
+  }
+
+  if (tag === "title" || tag === "desc") {
+    /*
+     * The HTML parser goes back to reading HTML inside these two, where a
+     * `<style/>` never closes and takes what follows as its stylesheet. They
+     * hold words, so words are what they keep.
+     */
+    const words = element.textContent ?? "";
+    element.textContent = words;
+    return;
   }
 
   /*
