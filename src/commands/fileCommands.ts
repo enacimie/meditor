@@ -148,7 +148,6 @@ export function createFileCommands(
       if (target.dirty) {
         const ok = await confirmDialog(t("confirm.reloadDiscards", target.name));
         if (!ok) {
-          // Replaces the persistent "Reloading…" that `beginOperation` put up.
           showNotice(t("op.cancelled"), "info");
           return;
         }
