@@ -58,7 +58,6 @@ export function useAutosave(
     | "conflictBusyRef"
     | "confirmBusyRef"
     | "closingRef"
-    | "statsRef"
     | "setDocs"
     | "showNotice"
     | "dismissNotice"
@@ -77,7 +76,6 @@ export function useAutosave(
     conflictBusyRef,
     confirmBusyRef,
     closingRef,
-    statsRef,
     setDocs,
     showNotice,
     dismissNotice,
@@ -115,7 +113,7 @@ export function useAutosave(
    * seconds.
    */
   async function autosaveDirtyDocuments(): Promise<void> {
-    if (
+    const standDown = () =>
       busyOperationRef.current !== null ||
       conflictBusyRef.current ||
       confirmBusyRef.current ||
@@ -124,10 +122,8 @@ export function useAutosave(
       // `requestQuit` then spends up to five seconds on its close tasks
       // holding no file lock -- long enough for that write to land and put
       // on disk exactly the work the dialog said would be lost.
-      closingRef.current
-    ) {
-      return;
-    }
+      closingRef.current;
+    if (standDown()) return;
     let wrote = false;
     const unwritable: string[] = [];
     for (const doc of docsRef.current) {
@@ -135,19 +131,17 @@ export function useAutosave(
       // flight can outlast the answer to "exit anyway?", and the documents
       // behind it must not land on disk after the dialog said they would
       // be lost. The same goes for a question that arrives mid-pass.
-      if (
-        closingRef.current ||
-        conflictBusyRef.current ||
-        confirmBusyRef.current ||
-        busyOperationRef.current !== null
-      ) {
-        break;
-      }
+      if (standDown()) break;
       if (!doc.dirty || !doc.handle) continue;
       const { id, handle } = doc;
-      const savedContent = doc.content;
       try {
-        await writeFileOrdered(handle, savedContent, statsRef.current.get(handle) ?? undefined);
+        // Asked again when the write's turn comes: behind a slow one, the tab
+        // can be closed with its changes discarded, or saved somewhere else.
+        const written = await writeFileOrdered(handle, () => {
+          const live = docsRef.current.find((d) => d.id === id);
+          return !standDown() && live?.handle === handle ? live.content : null;
+        });
+        if (written === null) continue;
         refreshRecentAfterSave(doc.path);
         wrote = true;
         setDocs((prev) =>
@@ -155,7 +149,7 @@ export function useAutosave(
             // Only if the buffer is still what was written: the writer may
             // have carried on while the write was in flight, and calling that
             // clean would lose the difference.
-            d.id === id && d.content === savedContent ? { ...d, dirty: false } : d,
+            d.id === id && d.content === written ? { ...d, dirty: false } : d,
           ),
         );
       } catch (error) {

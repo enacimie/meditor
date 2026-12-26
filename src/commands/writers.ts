@@ -101,12 +101,25 @@ export function createWriters(
 
   function writeFileOrdered(
     handle: string,
-    content: string,
-    expected?: DocumentStat,
-  ): Promise<void> {
+    content: () => string | null,
+  ): Promise<string | null> {
     const next = saveQueueRef.current
-      .then(() => backend.saveDocument(handle, content, lang, expected))
-      .then((stat) => adoptOwnWrite(handle, stat, content))
+      .then(async () => {
+        /*
+         * Everything is read when the write's turn comes, not when it was
+         * queued. A write ahead of this one moves the fingerprint, and one
+         * taken earlier would call this application's own bytes a conflict;
+         * and the tab can be closed, or a question raised, in the meantime.
+         * `content` answers null when there is nothing left to write.
+         */
+        const text = content();
+        if (text === null) return null;
+        if (conflictBusyRef.current) throw new ConflictOnSaveError();
+        const expected = statsRef.current.get(handle) ?? undefined;
+        const stat = await backend.saveDocument(handle, text, lang, expected);
+        await adoptOwnWrite(handle, stat, text);
+        return text;
+      })
       .catch(async (error) => {
         if (!isConflictSentinel(error)) throw error;
         /*
@@ -133,7 +146,10 @@ export function createWriters(
         }
         throw new ConflictOnSaveError();
       });
-    saveQueueRef.current = next.catch(() => undefined);
+    saveQueueRef.current = next.then(
+      () => undefined,
+      () => undefined,
+    );
     return next;
   }
 
