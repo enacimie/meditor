@@ -155,9 +155,10 @@ export function createWriters(
               setConflictRequest({ id: doc.id, name: doc.name, diskContent, handle, stat });
             }
           } catch {
-            // Unreadable right now (deleted, provider gone): report the
-            // refusal rather than claim a save, and let the watch ask later.
-            throw error;
+            // No longer text, grown past the limit, provider gone: there is no
+            // version to ask about, so say what happened and name the way out.
+            // The fingerprint has not moved, so the next save is refused too.
+            throw `${t("conflict.externalMessage", doc.name)}\n${t("conflict.saveAsAction")}`;
           }
         }
         throw new ConflictOnSaveError();
