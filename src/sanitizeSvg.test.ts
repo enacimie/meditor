@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { sanitizeSvg } from "./sanitizeSvg";
 
 describe("sanitizeSvg", () => {
@@ -52,6 +52,48 @@ describe("sanitizeSvg", () => {
     expect(output).not.toContain("onclick");
     expect(output).toContain("only=1 and onload=2 stay as words");
     expect(output).toContain("<text>link</text>");
+  });
+
+  /*
+   * The strip reads tags, so it has to read them as XML does: a `>` inside a
+   * quoted value does not end one, and `on…=` inside a value is text.
+   */
+  describe("the handler strip", () => {
+    const wrap = (inner: string) => `<svg xmlns="http://www.w3.org/2000/svg">${inner}</svg>`;
+
+    /** What the parser is handed: the allowlist would hide a missed handler. */
+    const parsedFrom = (markup: string): string => {
+      const spy = vi.spyOn(DOMParser.prototype, "parseFromString");
+      try {
+        sanitizeSvg(markup);
+        return String(spy.mock.calls[0][0]);
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    it.each([
+      '<a onclick="; return false"><text>x</text></a>',
+      "<a onclick='a()' onload = \"b()\"><text>x</text></a>",
+      '<a data-x="a>b" onclick="a()"><text>x</text></a>',
+      '<a data-x=\'">\' ONCLICK="a()"><text>x</text></a>',
+      '<a\n  onclick="if (a > b) c()"\n  id="k"><text>x</text></a>',
+      '<a onclick="a()"/>',
+      `<!-- <a t=' --><a onclick="a()"><text>it's</text></a>`,
+      `<![CDATA[ <a t=' ]]><a onclick="a()"><text>it's</text></a>`,
+      `<?x <a t=' ?><a onclick="a()"><text>it's</text></a>`,
+    ])("takes the handlers out before the parse: %s", (inner) => {
+      expect(parsedFrom(wrap(inner))).not.toMatch(/\son[a-z]+\s*=\s*["']/i);
+    });
+
+    it.each([
+      ['<text id="turn once=1 later">x</text>', 'id="turn once=1 later"'],
+      ['<text class=\'say "on a=\'>x</text>', 'class="say &quot;on a="'],
+      ['<text font-family="a > b on x=\'y\'">x</text>', "a &gt; b on x='y'"],
+      ["<text><![CDATA[<b onx=1>]]></text>", "&lt;b onx=1&gt;"],
+    ])("leaves a value or a text that only looks like one: %s", (inner, kept) => {
+      expect(sanitizeSvg(wrap(inner))).toContain(kept);
+    });
   });
 
   it("removes malformed executable helpers before strict XML parsing", () => {
