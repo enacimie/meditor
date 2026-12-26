@@ -209,6 +209,7 @@ beforeAll(async () => {
    * without changing a single assertion.
    */
   await import("./Editor");
+  await import("./components/PreferencesDialog");
 });
 
 beforeEach(() => {

@@ -201,6 +201,7 @@ beforeAll(async () => {
   }
   // A dynamic import does not complete under fake timers.
   await import("./Editor");
+  await import("./components/PreferencesDialog");
 });
 
 beforeEach(() => {
