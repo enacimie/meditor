@@ -285,6 +285,26 @@ function sanitizeElement(element: Element, options: SanitizeSvgOptions): void {
   }
 }
 
+/**
+ * A start tag, its quoted values taken whole, so that a `>` inside one does not
+ * end it; or a comment or CDATA section, matched only to be left as it is.
+ */
+const TAG_OR_SECTION_RE =
+  /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<[A-Za-z_:](?:[^>"']|"[^"]*"|'[^']*')*>/g;
+const ATTRIBUTE_RE = /\s+([^\s=/>"']+)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/g;
+
+/**
+ * The markup without its event handler attributes. One attribute at a time, so
+ * that `on…=` written inside another's value stays the text it is.
+ */
+function stripHandlers(svg: string): string {
+  return svg.replace(TAG_OR_SECTION_RE, (tag) =>
+    tag.startsWith("<!")
+      ? tag
+      : tag.replace(ATTRIBUTE_RE, (written, name: string) => (/^on[a-z]+$/i.test(name) ? "" : written)),
+  );
+}
+
 export type SanitizeSvgOptions = {
   /**
    * A selector to confine the SVG's stylesheets to.
@@ -315,13 +335,10 @@ export function sanitizeSvg(svg: string, options: SanitizeSvgOptions = {}): stri
    * violation for that compilation — the attribute never survives to the
    * allowlist below, but the report already failed the page. Typst's renderer
    * writes `onclick="; return false"` on every link it emits, so this is the
-   * common case, not an attack. Only inside `<…>` sequences: text between
-   * tags is content, and a word like "only=1" in a paragraph must survive.
+   * common case, not an attack. Only attributes: text between tags is content,
+   * and a word like "only=1" in a paragraph must survive.
    */
-  const withoutHandlers = svg.replace(/<[^>]*>/g, (tag) =>
-    tag.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, ""),
-  );
-  const withoutBlockedElements = withoutHandlers
+  const withoutBlockedElements = stripHandlers(svg)
     .replace(
       new RegExp(`<\\s*(${blocked})\\b[^>]*>[\\s\\S]*?<\\s*\\/\\s*\\1\\s*>`, "gi"),
       "",
