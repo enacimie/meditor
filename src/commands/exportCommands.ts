@@ -50,6 +50,8 @@ export function createExportCommands(
     }
     if (!beginOperation("export")) return;
     try {
+      // False when the save dialog was closed without a name.
+      let saved: boolean;
       const base = active.name.replace(/\.(md|markdown|txt|typ|typst|tex|latex|ltx)$/i, "") || t("doc.defaultExport");
       if (active.kind === "typst") {
         // Typst: compile to PDF in the Typst worker, the one the preview
@@ -64,7 +66,7 @@ export function createExportCommands(
         const pdfBytes = await $typst.pdf(input);
         if (!pdfBytes) throw new Error("Typst compilation produced no output");
         const defaultName = `${base}.pdf`;
-        await backend.writePdfBytes(pdfBytes, defaultName, lang);
+        saved = await backend.writePdfBytes(pdfBytes, defaultName, lang);
       } else if (active.kind === "latex") {
         // Hiding the menu entry is not enough: Ctrl+E reaches this directly,
         // without passing through the menu. Without this guard the shortcut
@@ -75,7 +77,7 @@ export function createExportCommands(
         const pdfBytes = await compileLatexToPdf(active.content);
         if (!pdfBytes) throw new Error("LaTeX compilation produced no output");
         const defaultName = `${base}.pdf`;
-        await backend.writePdfBytes(pdfBytes, defaultName, lang);
+        saved = await backend.writePdfBytes(pdfBytes, defaultName, lang);
       } else if (isMarpDocument(active.content)) {
         // Marp: one slide per page, and that page is the slide itself. Read the
         // real size from the rendered viewBox rather than assuming 16:9, since
@@ -89,7 +91,7 @@ export function createExportCommands(
         // prints: the document's own, when its front-matter names one, rather
         // than the tab's. The author, subject and keywords, which no engine
         // writes, go to the backend to add afterwards.
-        await withDocumentTitle(pdfTitle(active), () =>
+        saved = await withDocumentTitle(pdfTitle(active), () =>
           backend.exportPdf(
             `${base}.pdf`,
             lang,
@@ -101,7 +103,7 @@ export function createExportCommands(
           ),
         );
       } else {
-        await withDocumentTitle(pdfTitle(active), () =>
+        saved = await withDocumentTitle(pdfTitle(active), () =>
           backend.exportPdf(
             `${base}.pdf`,
             lang,
@@ -121,7 +123,8 @@ export function createExportCommands(
           ),
         );
       }
-      showNotice(operationNoticeDone(t, "export"), "success");
+      // Cancelling is not a success, as for the HTML export below.
+      if (saved) showNotice(operationNoticeDone(t, "export"), "success");
     } catch (e) {
       showNotice(operationNoticeError(t, "export"), "error", 0);
       await showNativeAlert(operationErrorPrefix(t, "export") + String(e), lang);

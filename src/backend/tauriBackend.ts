@@ -122,8 +122,8 @@ export const tauriBackend: Backend = {
     paper?: string,
     meta?: PdfMeta,
     outline?: PdfOutlineEntry[],
-  ): Promise<void> {
-    return invoke<void>("export_pdf", {
+  ): Promise<boolean> {
+    return invoke<boolean>("export_pdf", {
       defaultName,
       locale,
       paged,
@@ -139,10 +139,10 @@ export const tauriBackend: Backend = {
     return invoke<void>("print_document", { locale, paged, paper: paper ?? null });
   },
 
-  writePdfBytes(pdfBytes: Uint8Array, defaultName: string, locale: string): Promise<void> {
+  writePdfBytes(pdfBytes: Uint8Array, defaultName: string, locale: string): Promise<boolean> {
     // The IPC bridge wants plain numbers; Tauri serializes Uint8Array as an
     // array anyway, but keep the historical explicit conversion.
-    return invoke<void>("write_pdf_bytes", {
+    return invoke<boolean>("write_pdf_bytes", {
       pdfBytes: Array.from(pdfBytes),
       defaultName,
       locale,
