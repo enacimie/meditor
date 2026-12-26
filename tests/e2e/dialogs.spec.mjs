@@ -125,6 +125,42 @@ try {
   })()`);
   await page.waitFor("!!document.querySelector('.tab.active .tab-dirty')");
 
+  // ── Window X with a dialog already open ──────────────────────────
+  // The rename dialog comes later in the page than the question, so only a
+  // real layout can tell which of the two is painted on top.
+  await page.evaluate(`(() => {
+    document.querySelector('.tab-main').dispatchEvent(
+      new MouseEvent('dblclick', { bubbles: true, cancelable: true }),
+    );
+    return true;
+  })()`);
+  await page.waitFor("!!document.querySelector('.rename-input')");
+  await page.evaluate("window.__meditorEmit('tauri://close-requested', null)");
+  await page.waitFor("!!document.querySelector('.confirm-overlay')");
+  await page.waitFor(`(() => {
+    const button = document.querySelector('.confirm-overlay .confirm-btn');
+    const box = button.getBoundingClientRect();
+    const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+    return hit === button;
+  })()`, { message: "the close question must be painted over the open dialog" });
+  for (const type of ["keyDown", "keyUp"]) {
+    await page.send("Input.dispatchKeyEvent", {
+      type,
+      key: "Escape",
+      code: "Escape",
+      windowsVirtualKeyCode: 27,
+    });
+  }
+  await page.waitFor("document.querySelector('.confirm-overlay') === null");
+  assert(
+    await page.evaluate(
+      "!!document.querySelector('.rename-overlay:not(.closing)') && !!document.activeElement.closest('.rename-overlay')",
+    ),
+    "cancelling the close question must leave the rename open, with the focus",
+  );
+  await page.click(".rename-overlay .rename-btn");
+  await page.waitFor("document.querySelector('.rename-overlay') === null");
+
   // Simulate the user pressing the window X: the Rust side emits
   // tauri://close-requested, which the shim replays into the registered
   // onCloseRequested handler (exactly one listener, registered by App).
