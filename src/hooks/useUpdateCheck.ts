@@ -108,6 +108,9 @@ export function useUpdateCheck(
           if (busyRef.current) return;
           busyRef.current = true;
           setBusy(true);
+          // The question is answered; the notice and `busy` carry the wait. A
+          // dialog kept up through the download is an invisible modal.
+          setOffer(null);
           showNotice(t("update.downloading"), "info", 0, UPDATE_NOTICE);
           try {
             await update.downloadAndInstall();
@@ -119,7 +122,6 @@ export function useUpdateCheck(
           } finally {
             busyRef.current = false;
             setBusy(false);
-            setOffer(null);
           }
         },
       });

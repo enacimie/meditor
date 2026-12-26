@@ -394,3 +394,28 @@ describe("the menu's own keyboard", () => {
     expect(document.activeElement).toBe(toggle);
   });
 });
+
+describe("the file buttons' icons", () => {
+  // Compact layouts hide the labels, so the icon alone says which is which.
+  const paths = (name: RegExp) =>
+    Array.from(screen.getByRole("button", { name }).querySelectorAll("path"), (path) =>
+      path.getAttribute("d"),
+    );
+
+  it("opens with a folder", () => {
+    renderTopbar({ lang: "en" });
+    expect(paths(/^open /i)).toEqual([
+      "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z",
+    ]);
+  });
+
+  it("starts a new document with a page that wears a plus", () => {
+    renderTopbar({ lang: "en" });
+    expect(paths(/^new /i)).toEqual([
+      "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z",
+      "M14 2v6h6",
+      "M12 12v6",
+      "M9 15h6",
+    ]);
+  });
+});

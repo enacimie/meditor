@@ -31,6 +31,8 @@ export function createWriters(
     | "docsRef"
     | "statsRef"
     | "conflictBusyRef"
+    | "confirmBusyRef"
+    | "busyOperationRef"
     | "setConflictRequest"
     | "saveQueueRef"
     | "sessionSaveQueueRef"
@@ -42,6 +44,8 @@ export function createWriters(
     docsRef,
     statsRef,
     conflictBusyRef,
+    confirmBusyRef,
+    busyOperationRef,
     setConflictRequest,
     saveQueueRef,
     sessionSaveQueueRef,
@@ -99,22 +103,45 @@ export function createWriters(
     }
   }
 
+  /** Something else owns the screen; a Ctrl+S's own lock does not count. */
+  function cannotAskNow(): boolean {
+    const operation = busyOperationRef.current;
+    return (
+      conflictBusyRef.current ||
+      confirmBusyRef.current ||
+      (operation !== null && operation !== "save")
+    );
+  }
+
   function writeFileOrdered(
     handle: string,
-    content: string,
-    expected?: DocumentStat,
-  ): Promise<void> {
+    content: () => string | null,
+  ): Promise<string | null> {
     const next = saveQueueRef.current
-      .then(() => backend.saveDocument(handle, content, lang, expected))
-      .then((stat) => adoptOwnWrite(handle, stat, content))
+      .then(async () => {
+        /*
+         * Everything is read when the write's turn comes, not when it was
+         * queued. A write ahead of this one moves the fingerprint, and one
+         * taken earlier would call this application's own bytes a conflict;
+         * and the tab can be closed, or a question raised, in the meantime.
+         * `content` answers null when there is nothing left to write.
+         */
+        const text = content();
+        if (text === null) return null;
+        if (conflictBusyRef.current) throw new ConflictOnSaveError();
+        const expected = statsRef.current.get(handle) ?? undefined;
+        const stat = await backend.saveDocument(handle, text, lang, expected);
+        await adoptOwnWrite(handle, stat, text);
+        return text;
+      })
       .catch(async (error) => {
         if (!isConflictSentinel(error)) throw error;
         /*
          * The file moved between the watch's last look and this write — the
          * window polling cannot close. Raise the same question the watch
          * raises, with the disk as it is now, and tell the caller the save
-         * did not happen. A question already on screen is left alone; its
-         * answer still governs this buffer.
+         * did not happen. A question or operation already on screen is left
+         * alone: the fingerprint has not moved, so the watch asks later.
          */
         const doc = docsRef.current.find((d) => d.handle === handle);
         if (!doc) throw new Error(t("file.documentUnavailable"));
@@ -122,9 +149,11 @@ export function createWriters(
           try {
             const stat = await backend.documentStat(handle, lang);
             const diskContent = await backend.readDocument(handle, lang);
-            if (stat) statsRef.current.set(handle, stat);
-            conflictBusyRef.current = true;
-            setConflictRequest({ id: doc.id, name: doc.name, diskContent });
+            // Looked at again: two awaits have passed, as in the watch.
+            if (!cannotAskNow()) {
+              conflictBusyRef.current = true;
+              setConflictRequest({ id: doc.id, name: doc.name, diskContent, handle, stat });
+            }
           } catch {
             // No longer text, grown past the limit, provider gone: there is no
             // version to ask about, so say what happened and name the way out.
@@ -134,7 +163,10 @@ export function createWriters(
         }
         throw new ConflictOnSaveError();
       });
-    saveQueueRef.current = next.catch(() => undefined);
+    saveQueueRef.current = next.then(
+      () => undefined,
+      () => undefined,
+    );
     return next;
   }
 

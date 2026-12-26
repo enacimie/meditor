@@ -174,8 +174,21 @@ pub(super) enum Route {
     PrintToPdf,
 }
 
+impl Engine {
+    /// What `export_pdf` prints to a file with: the webview, and the
+    /// environment its print settings come from.
+    pub(super) fn printer(&self) -> (ICoreWebView2_7, ICoreWebView2Environment6) {
+        (
+            self.view.cast().expect("a webview that prints"),
+            self.environment
+                .cast()
+                .expect("an environment that makes print settings"),
+        )
+    }
+}
+
 /// Load `body` and wait until it has.
-fn load(engine: &Engine, body: &str) {
+pub(super) fn load(engine: &Engine, body: &str) {
     let (tx, rx) = mpsc::channel();
     let mut token = 0_i64;
     unsafe {

@@ -1,4 +1,4 @@
-import type { DocumentStat } from "./externalChange";
+import { UNKNOWN_STAT, type DocumentStat } from "./externalChange";
 import type { Doc, DocKind } from "./types";
 
 /**
@@ -109,8 +109,8 @@ export function seedWatchBaselines(
   documents: Doc[],
 ): void {
   for (const doc of documents) {
-    if (!doc.handle || !doc.stat) continue;
+    if (!doc.handle) continue;
     if (stats.has(doc.handle)) continue;
-    stats.set(doc.handle, doc.stat);
+    stats.set(doc.handle, doc.stat ?? UNKNOWN_STAT);
   }
 }

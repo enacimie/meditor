@@ -256,13 +256,14 @@ describe("tab and quit shortcuts", () => {
     fireEvent.keyDown(window, { key: "t", ctrlKey: true });
     await waitFor(() => expect(tabNames()).toHaveLength(2));
 
-    // Close the active tab (Doc 1), leaving only Doc.
+    // Back to Doc, the one with text, and close it, leaving only Doc 1.
+    fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
     fireEvent.keyDown(window, { key: "w", ctrlKey: true });
-    await waitFor(() => expect(tabNames()).toHaveLength(1));
+    await waitFor(() => expect(tabNames()).toEqual(["Doc 1"]));
 
+    // Doc 1 is an empty placeholder by now, so Doc takes its place.
     fireEvent.keyDown(window, { key: "t", ctrlKey: true, shiftKey: true });
-    await waitFor(() => expect(tabNames()).toHaveLength(2));
-    expect(tabNames()).toEqual(["Doc", "Doc 1"]);
+    await waitFor(() => expect(tabNames()).toEqual(["Doc"]));
   });
 
   it("Ctrl+Shift+T replaces the empty tab left after closing the last one", async () => {
@@ -458,13 +459,15 @@ describe("shortcuts that must not answer over a modal", () => {
     await waitFor(() =>
       expect(document.querySelector('[role="alertdialog"]')).toBeTruthy(),
     );
+    const question = document.querySelector('[role="alertdialog"]');
 
-    // A second Ctrl+W must not stack another dialog, nor close the tab.
-    fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+    // A second Ctrl+W must not ask again, nor reach the browser. A new
+    // question would replace this one, so it is the node that tells.
+    expect(fireEvent.keyDown(window, { key: "w", ctrlKey: true })).toBe(false);
     await act(async () => {
       await Promise.resolve();
     });
-    expect(document.querySelectorAll('[role="alertdialog"]')).toHaveLength(1);
+    expect(document.querySelector('[role="alertdialog"]')).toBe(question);
     expect(tabNames()).toHaveLength(1);
 
     // Nor may a save write behind the question's back.
@@ -482,6 +485,31 @@ describe("shortcuts that must not answer over a modal", () => {
       expect(document.querySelector('[role="alertdialog"]')).toBeNull(),
     );
     expect(tabNames()).toHaveLength(1);
+  });
+
+  it("leaves paste, undo and select all to the rename field", async () => {
+    render(
+      <I18nProvider>
+        <App />
+      </I18nProvider>,
+    );
+    await waitFor(
+      () => expect(document.querySelector(".cm-editor")).toBeTruthy(),
+      { timeout: 8000 },
+    );
+
+    fireEvent.keyDown(window, { key: "F2" });
+    await waitFor(() =>
+      expect(document.querySelector(".rename-overlay input")).toBeTruthy(),
+    );
+    const field = document.querySelector(".rename-overlay input")!;
+
+    for (const key of ["v", "c", "x", "z", "a"]) {
+      expect(
+        fireEvent.keyDown(field, { key, ctrlKey: true }),
+        `Ctrl+${key}`,
+      ).toBe(true);
+    }
   });
 
   it("leaves AltGr combinations to the keyboard layout", async () => {

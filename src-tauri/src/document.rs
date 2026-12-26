@@ -8,14 +8,13 @@
 
 use crate::locale::{parse_locale, tf, Locale};
 use crate::location::{
-    as_path, document_location, location_display, location_name, max_file_mib, next_handle,
-    normalize_location, read_location, register_normalized, write_location, DocumentRegistry,
-    Location, MAX_FILE_BYTES,
+    as_path, ask_open_files, ask_save_file, document_location, location_display, location_name,
+    max_file_mib, next_handle, normalize_location, read_location, register_normalized,
+    write_location, DocumentRegistry, Location, MAX_FILE_BYTES,
 };
 use crate::recent_menu::remember_recent;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_fs::{FsExt, OpenOptions};
 
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Default)]
@@ -144,26 +143,24 @@ fn saved_document(
 }
 
 #[tauri::command]
-pub fn open_files(
+pub async fn open_files(
     app: tauri::AppHandle,
     registry: tauri::State<'_, DocumentRegistry>,
     locale: Option<String>,
 ) -> Result<Vec<NativeDocument>, String> {
     let loc = parse_locale(locale);
-    let selected = app
-        .dialog()
-        .file()
-        .add_filter(
-            "Markdown",
-            &[
-                "md", "markdown", "txt", "typ", "typst", "tex", "latex", "ltx",
-            ],
-        )
-        .blocking_pick_files();
     // Taken as they come. Converting to a path here was what made every open
     // fail on Android: the picker returns a content:// URI and `into_path()`
     // rejects one outright.
-    let locations = match selected {
+    let locations = match ask_open_files(
+        &app,
+        "Markdown",
+        &[
+            "md", "markdown", "txt", "typ", "typst", "tex", "latex", "ltx",
+        ],
+    )
+    .await
+    {
         Some(locations) => locations,
         None => return Ok(Vec::new()),
     };
@@ -171,7 +168,7 @@ pub fn open_files(
 }
 
 #[tauri::command]
-pub fn save_as(
+pub async fn save_as(
     app: tauri::AppHandle,
     content: String,
     default_name: String,
@@ -179,18 +176,16 @@ pub fn save_as(
     locale: Option<String>,
 ) -> Result<Option<NativeDocument>, String> {
     let loc = parse_locale(locale);
-    let selected = app
-        .dialog()
-        .file()
-        .set_file_name(default_name)
-        .add_filter(
-            "Markdown",
-            &[
-                "md", "markdown", "txt", "typ", "typst", "tex", "latex", "ltx",
-            ],
-        )
-        .blocking_save_file();
-    let location = match selected {
+    let location = match ask_save_file(
+        &app,
+        default_name,
+        "Markdown",
+        &[
+            "md", "markdown", "txt", "typ", "typst", "tex", "latex", "ltx",
+        ],
+    )
+    .await
+    {
         Some(location) => location,
         None => return Ok(None),
     };

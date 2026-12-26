@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { AppScope } from "../appScope";
 import { backend } from "../backend";
-import { classifyExternalChange, type DocumentStat } from "../externalChange";
+import { classifyExternalChange, UNKNOWN_STAT, type DocumentStat } from "../externalChange";
 import type { Doc } from "../types";
 
 /**
@@ -157,14 +157,16 @@ export function useExternalChangeWatch(
         } else if (verdict.action === "reload") {
           applyExternalReload(live, handle, stat, verdict.diskContent);
         } else if (verdict.action === "conflict") {
-          // Adopted up front so this tick stays single-shot; whichever way
-          // the dialog resolves, the baseline is already correct.
-          statsRef.current.set(handle, stat);
+          // The baseline stays where it was until the question is answered:
+          // the session stores it, and adopting this version now would make
+          // a restart forget that anything had been asked.
           conflictBusyRef.current = true;
           setConflictRequest({
             id: live.id,
             name: live.name,
             diskContent: verdict.diskContent,
+            handle,
+            stat,
           });
           return;
         }
@@ -180,7 +182,7 @@ export function useExternalChangeWatch(
    *
    * The snapshot inside the updater guards a race: if the user typed between
    * reading the disk and applying, the buffer is no longer what was judged
-   * clean — drop the just-adopted fingerprint (idempotent under StrictMode's
+   * clean — forget the just-adopted fingerprint (idempotent under StrictMode's
    * double-invoke) so the next tick re-classifies against the now-dirty
    * buffer instead of clobbering the fresh keystrokes.
    */
@@ -203,7 +205,7 @@ export function useExternalChangeWatch(
     setDocs((prev) => {
       const current = prev.find((d) => d.id === doc.id);
       if (!current || current.content !== snapshot || current.dirty) {
-        statsRef.current.delete(handle);
+        statsRef.current.set(handle, UNKNOWN_STAT);
         return prev;
       }
       return prev.map((d) =>

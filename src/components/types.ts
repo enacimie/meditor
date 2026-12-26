@@ -1,3 +1,5 @@
+import type { DocumentStat } from "../externalChange";
+
 /**
  * Available visual themes.
  *
@@ -53,10 +55,13 @@ export type RenameRequest = {
 
 /**
  * A file that changed on disk while its tab had edits of its own: which tab,
- * its name, and what the file holds now.
+ * its name, and what the file holds now. `stat` is that version's fingerprint,
+ * carried here so it is taken as known only once the question is answered.
  */
 export type ConflictRequest = {
   id: string;
   name: string;
   diskContent: string;
+  handle: string;
+  stat: DocumentStat;
 };

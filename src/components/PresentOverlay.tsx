@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useDialogStack } from "../hooks/useDialogStack";
 import "../marpPolyfill";
 import { browser } from "@marp-team/marp-core/browser";
 import { renderMarp } from "../marpEngine";
@@ -300,8 +301,12 @@ export default function PresentOverlay({ content, t, onExit }: Props) {
     [changeSlide],
   );
 
+  // A question can be asked over the slideshow, and its keys are then its own.
+  const isTop = useDialogStack(containerRef);
+
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
+      if (!isTop()) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onExit();
@@ -326,7 +331,7 @@ export default function PresentOverlay({ content, t, onExit }: Props) {
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goNext, goPrev, jumpTo, onExit]);
+  }, [goNext, goPrev, jumpTo, onExit, isTop]);
 
   return (
     <div className="present-overlay" role="dialog" aria-modal="true" aria-label={t("present.aria")}>

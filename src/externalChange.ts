@@ -17,6 +17,14 @@ export type DocumentStat = {
   size?: number | null;
 } | null;
 
+/**
+ * The fingerprint of a file nothing is known about. It matches no file, so the
+ * watch reads it again and a save is refused until it has been compared;
+ * leaving the entry out instead would let a save through unchecked. A file that
+ * is gone has nothing to compare with, and is written as before.
+ */
+export const UNKNOWN_STAT: DocumentStat = Object.freeze({ modifiedMs: null, size: null });
+
 export type ExternalChangeVerdict =
   | { action: "none" }
   /** First sighting of this handle, or same-content rewrite: remember it. */

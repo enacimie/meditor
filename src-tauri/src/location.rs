@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
 
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -194,6 +195,55 @@ pub fn normalize_location(locale: Locale, location: Location) -> Result<Location
         Some(path) => normalize_path(locale, path).map(FilePath::Path),
         None => Ok(location),
     }
+}
+
+/// Dialogs through the plugin's callback API, never its blocking one.
+///
+/// Tauri dispatches synchronous commands on the main thread, and the plugin's
+/// blocking dialog spins a nested GTK loop there: against the app's own main
+/// loop iteration it deadlocks on some desktops (reproduced on XFCE), the
+/// picker never appears, and every file operation behind the open lock hangs
+/// with it. The callback API shows the dialog without a nested loop and
+/// answers from rfd's GTK thread; the channel carries the answer to the
+/// awaiting command while the event loop keeps running.
+pub(crate) async fn ask_open_files(
+    app: &tauri::AppHandle,
+    filter_name: &'static str,
+    extensions: &'static [&'static str],
+) -> Option<Vec<FilePath>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .add_filter(filter_name, extensions)
+        .pick_files(move |files| {
+            let _ = tx.send(files);
+        });
+    // The recv task cannot fail while the runtime lives; a JoinError here
+    // would mean shutdown, and a cancelled picker is the honest answer.
+    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .ok()
+        .flatten()
+}
+
+pub(crate) async fn ask_save_file(
+    app: &tauri::AppHandle,
+    default_name: String,
+    filter_name: &'static str,
+    extensions: &'static [&'static str],
+) -> Option<FilePath> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.dialog()
+        .file()
+        .set_file_name(default_name)
+        .add_filter(filter_name, extensions)
+        .save_file(move |file| {
+            let _ = tx.send(file);
+        });
+    tauri::async_runtime::spawn_blocking(move || rx.recv().ok().flatten())
+        .await
+        .ok()
+        .flatten()
 }
 
 pub fn write_atomic(locale: Locale, path: &Path, content: &str) -> Result<(), String> {

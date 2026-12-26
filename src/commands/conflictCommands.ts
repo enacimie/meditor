@@ -14,6 +14,7 @@ export function createConflictCommands(
     | "setDocs"
     | "conflictBusyRef"
     | "conflictRequestRef"
+    | "statsRef"
     | "busyOperationRef"
     | "nudgeAutosave"
   >,
@@ -25,15 +26,24 @@ export function createConflictCommands(
     setDocs,
     conflictBusyRef,
     conflictRequestRef,
+    statsRef,
     busyOperationRef,
     nudgeAutosave,
   } = scope;
+
+  /** The person has seen this version of the file: it is now the known one. */
+  function adoptAskedVersion() {
+    if (conflictRequest?.stat) {
+      statsRef.current.set(conflictRequest.handle, conflictRequest.stat);
+    }
+  }
 
   function resolveConflictReload() {
     if (!conflictRequest) return;
     // The modal blocked editing while it was up, so the buffer still matches
     // what the user chose to throw away.
     const { id, diskContent } = conflictRequest;
+    adoptAskedVersion();
     setDocs((prev) =>
       prev.map((d) => (d.id === id ? { ...d, content: diskContent, dirty: false } : d)),
     );
@@ -42,6 +52,7 @@ export function createConflictCommands(
   }
 
   function resolveConflictKeep() {
+    adoptAskedVersion();
     conflictBusyRef.current = false;
     setConflictRequest(null);
     // The buffer the writer has just chosen to defend is still unsaved, and
@@ -59,9 +70,8 @@ export function createConflictCommands(
      * conflict lock is released for its own check — but the question stays on
      * screen until the file is actually written. Cancelling the picker used to
      * dismiss the dialog first, and then `endOperation` nudged autosave into
-     * overwriting the very external edit the question was about: the watch had
-     * adopted that fingerprint up front, so nothing ever asked again. Cancel
-     * is not an answer; the conflict is still there, and so is the dialog.
+     * writing with no question on screen. Cancel is not an answer; the
+     * conflict is still there, and so is the dialog.
      *
      * While the picker is up the operation lock blocks autosave and the watch,
      * so releasing the conflict lock opens no window onto the file.

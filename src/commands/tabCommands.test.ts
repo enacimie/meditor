@@ -34,7 +34,7 @@ function harness(initial: Doc[], duringConfirm?: () => void) {
     },
     renameDialog: async () => null,
   } as unknown as Parameters<typeof createTabCommands>[0];
-  return { commands: createTabCommands(scope), docsRef, activeIdRef, closedTabsRef, confirmAnswers };
+  return { commands: createTabCommands(scope), docsRef, activeIdRef, busyOperationRef, closedTabsRef, confirmAnswers };
 }
 
 function doc(path: string | null, content = "# x"): Doc {
@@ -95,6 +95,71 @@ describe("reopenTab", () => {
     expect(h.activeIdRef.current).toBe(closed.id);
   });
 
+  it("brings unsaved changes back as a separate document when the file is open again", () => {
+    // Closed with "close anyway", opened again from disk: the snapshot is the
+    // only copy of those edits, and it must not write over the live tab.
+    const live = { ...doc("/work/a.md", "# on disk"), handle: "h-a", stat: { modifiedMs: 1, size: 9 } };
+    const closed: Doc = { ...live, id: "old-id", content: "# my edits", dirty: true };
+    const h = harness([live]);
+    h.closedTabsRef.current = [closed];
+
+    h.commands.reopenTab();
+
+    expect(h.docsRef.current).toHaveLength(2);
+    expect(h.docsRef.current[0]).toBe(live);
+    const copy = h.docsRef.current[1];
+    expect(copy).toMatchObject({
+      content: "# my edits",
+      name: "a (2).md",
+      path: null,
+      handle: null,
+      dirty: true,
+      kind: "markdown",
+    });
+    expect(copy.stat).toBeUndefined();
+    expect(copy.id).not.toBe(live.id);
+    expect(h.activeIdRef.current).toBe(copy.id);
+    expect(h.closedTabsRef.current).toHaveLength(0);
+  });
+
+  it("gives each such copy a name of its own", () => {
+    const live = doc("/work/a.md", "# on disk");
+    const h = harness([live]);
+    h.closedTabsRef.current = ["# one", "# two"].map((content) => ({
+      ...live,
+      id: content,
+      content,
+      dirty: true,
+    }));
+
+    h.commands.reopenTab();
+    h.commands.reopenTab();
+
+    expect(h.docsRef.current.map((d) => d.name)).toEqual(["a.md", "a (2).md", "a (3).md"]);
+  });
+
+  it("activates the live tab when the unsaved copy says the same thing", () => {
+    const live = doc("/work/a.md", "# same");
+    const h = harness([live]);
+    h.closedTabsRef.current = [{ ...live, id: "old-id", dirty: true }];
+
+    h.commands.reopenTab();
+
+    expect(h.docsRef.current).toEqual([live]);
+    expect(h.closedTabsRef.current).toHaveLength(0);
+  });
+
+  it("waits while a file operation is running", () => {
+    const h = harness([doc("/work/b.md")]);
+    h.closedTabsRef.current = [doc("/work/a.md")];
+    h.busyOperationRef.current = "export";
+
+    h.commands.reopenTab();
+
+    expect(h.docsRef.current).toHaveLength(1);
+    expect(h.closedTabsRef.current).toHaveLength(1);
+  });
+
   it("does nothing with an empty closed stack", () => {
     const only = doc("/work/a.md");
     const h = harness([only]);
@@ -148,6 +213,67 @@ describe("closeOtherTabs", () => {
     expect(h.docsRef.current.map((d) => d.id)).toEqual([a.id]);
     expect(h.closedTabsRef.current.map((d) => d.id)).toEqual([b.id]);
     expect(h.activeIdRef.current).toBe(a.id);
+  });
+});
+
+describe("closeAllTabs", () => {
+  it("leaves one empty tab and remembers what it closed, in order", async () => {
+    const a = doc("/work/a.md");
+    const b = doc("/work/b.md");
+    const h = harness([a, b]);
+
+    await h.commands.closeAllTabs();
+
+    expect(h.docsRef.current).toHaveLength(1);
+    expect(h.docsRef.current[0]).toMatchObject({ path: null, content: "", dirty: false });
+    expect(h.activeIdRef.current).toBe(h.docsRef.current[0].id);
+    expect(h.closedTabsRef.current.map((d) => d.id)).toEqual([a.id, b.id]);
+  });
+
+  it("closes nothing when the question about unsaved work is answered no", async () => {
+    const a = doc("/work/a.md");
+    a.dirty = true;
+    const h = harness([a]);
+    h.confirmAnswers.push(false);
+
+    await h.commands.closeAllTabs();
+
+    expect(h.docsRef.current).toEqual([a]);
+    expect(h.closedTabsRef.current).toHaveLength(0);
+  });
+});
+
+describe("the closed stack", () => {
+  it("keeps the last twenty", async () => {
+    const docs = Array.from({ length: 23 }, (_, i) => doc(`/work/${i}.md`));
+    const h = harness(docs);
+
+    await h.commands.closeAllTabs();
+
+    expect(h.closedTabsRef.current.map((d) => d.id)).toEqual(docs.slice(3).map((d) => d.id));
+  });
+
+  it("does not take empty, clean, untitled documents", async () => {
+    // Holding Ctrl+W past the last tab closes one empty placeholder after
+    // another, and twenty of them used to push every real document out.
+    const a = doc("/work/a.md");
+    const h = harness([a]);
+
+    for (let i = 0; i < 25; i++) {
+      await h.commands.closeTab(h.docsRef.current[0].id);
+    }
+
+    expect(h.closedTabsRef.current.map((d) => d.id)).toEqual([a.id]);
+  });
+
+  it("still takes an empty document that has a file or unsaved changes", async () => {
+    const emptyFile = doc("/work/empty.md", "");
+    const emptied = { ...makeDoc("", []), dirty: true };
+    const h = harness([emptyFile, emptied]);
+
+    await h.commands.closeAllTabs();
+
+    expect(h.closedTabsRef.current.map((d) => d.id)).toEqual([emptyFile.id, emptied.id]);
   });
 });
 
