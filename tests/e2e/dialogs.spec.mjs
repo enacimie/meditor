@@ -152,11 +152,11 @@ try {
     });
   }
   await page.waitFor("document.querySelector('.confirm-overlay') === null");
-  assert(
-    await page.evaluate(
-      "!!document.querySelector('.rename-overlay:not(.closing)') && !!document.activeElement.closest('.rename-overlay')",
-    ),
-    "cancelling the close question must leave the rename open, with the focus",
+  // Waited for, not read once: the question gives the focus back in an effect's
+  // cleanup, which runs a moment after its element has left the page.
+  await page.waitFor(
+    "!!document.querySelector('.rename-overlay:not(.closing)') && !!document.activeElement?.closest('.rename-overlay')",
+    { message: "cancelling the close question must leave the rename open, with the focus" },
   );
   await page.click(".rename-overlay .rename-btn");
   await page.waitFor("document.querySelector('.rename-overlay') === null");
