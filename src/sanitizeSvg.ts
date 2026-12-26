@@ -287,10 +287,12 @@ function sanitizeElement(element: Element, options: SanitizeSvgOptions): void {
 
 /**
  * A start tag, its quoted values taken whole, so that a `>` inside one does not
- * end it; or a comment or CDATA section, matched only to be left as it is.
+ * end it; or a comment, CDATA section or processing instruction, matched only
+ * to be passed over: a lone quote in one would otherwise run on into the tags
+ * after it.
  */
 const TAG_OR_SECTION_RE =
-  /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<[A-Za-z_:](?:[^>"']|"[^"]*"|'[^']*')*>/g;
+  /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<[A-Za-z_:](?:[^>"']|"[^"]*"|'[^']*')*>/g;
 const ATTRIBUTE_RE = /\s+([^\s=/>"']+)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/g;
 
 /**
@@ -299,7 +301,7 @@ const ATTRIBUTE_RE = /\s+([^\s=/>"']+)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/g;
  */
 function stripHandlers(svg: string): string {
   return svg.replace(TAG_OR_SECTION_RE, (tag) =>
-    tag.startsWith("<!")
+    tag.startsWith("<!") || tag.startsWith("<?")
       ? tag
       : tag.replace(ATTRIBUTE_RE, (written, name: string) => (/^on[a-z]+$/i.test(name) ? "" : written)),
   );
