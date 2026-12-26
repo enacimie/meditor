@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::Manager;
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, FileDialogBuilder};
 use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
 
 pub const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
@@ -206,14 +206,26 @@ pub fn normalize_location(locale: Locale, location: Location) -> Result<Location
 /// with it. The callback API shows the dialog without a nested loop and
 /// answers from rfd's GTK thread; the channel carries the answer to the
 /// awaiting command while the event loop keeps running.
+///
+/// On Windows and macOS the dialog also belongs to the window that asked, as
+/// in the plugin's own `open` command: it stays above that window and holds it
+/// still until it answers. Without an owner a click on the window buried the
+/// picker, while the operation behind it still kept saving and autosave
+/// waiting. Linux is left without one, as above.
+fn file_dialog(window: &tauri::WebviewWindow) -> FileDialogBuilder<tauri::Wry> {
+    let dialog = window.dialog().file();
+    #[cfg(any(windows, target_os = "macos"))]
+    let dialog = dialog.set_parent(window);
+    dialog
+}
+
 pub(crate) async fn ask_open_files(
-    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
     filter_name: &'static str,
     extensions: &'static [&'static str],
 ) -> Option<Vec<FilePath>> {
     let (tx, rx) = std::sync::mpsc::channel();
-    app.dialog()
-        .file()
+    file_dialog(window)
         .add_filter(filter_name, extensions)
         .pick_files(move |files| {
             let _ = tx.send(files);
@@ -227,14 +239,13 @@ pub(crate) async fn ask_open_files(
 }
 
 pub(crate) async fn ask_save_file(
-    app: &tauri::AppHandle,
+    window: &tauri::WebviewWindow,
     default_name: String,
     filter_name: &'static str,
     extensions: &'static [&'static str],
 ) -> Option<FilePath> {
     let (tx, rx) = std::sync::mpsc::channel();
-    app.dialog()
-        .file()
+    file_dialog(window)
         .set_file_name(default_name)
         .add_filter(filter_name, extensions)
         .save_file(move |file| {
