@@ -149,6 +149,25 @@ function type(text: string) {
   });
 }
 
+/** Through the Preferences dialog, as a person does. */
+async function enableAutosave() {
+  for (let i = 0; i < 100 && !document.getElementById("prefs-autosave"); i += 1) {
+    await act(async () => {
+      fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+      await vi.advanceTimersByTimeAsync(50);
+    });
+  }
+  await act(async () => {
+    fireEvent.click(document.getElementById("prefs-autosave")!);
+    await vi.advanceTimersByTimeAsync(50);
+  });
+  await act(async () => {
+    fireEvent.keyDown(document.querySelector(".prefs-overlay")!, { key: "Escape" });
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  expect(document.querySelector(".prefs-overlay")).toBeNull();
+}
+
 /** "Reload from disk", from the "more options" menu, on the fake clock. */
 async function reloadFromMenu() {
   await act(async () => {
@@ -523,15 +542,15 @@ describe("external file changes", () => {
 
   it("cancelling the Save As picker leaves the conflict up and writes nothing", async () => {
     /*
-     * Cancel is not an answer. The watch adopted the external fingerprint
-     * before asking, so dismissing the dialog on cancel left baseline == disk
-     * and `endOperation`'s autosave nudge overwrote the very edit the question
-     * was about — quietly, with nothing ever asking again. The question stays
-     * on screen until a file is actually written elsewhere.
+     * Cancel is not an answer: dismissing the dialog on cancel let
+     * `endOperation`'s autosave nudge write with no question on screen. It
+     * stays until a file is actually written elsewhere. Autosave is on, or
+     * nothing could write here anyway.
      */
     h.dirty = true;
     h.disk = "my edit";
     await mountApp();
+    await enableAutosave();
 
     h.stat = { modifiedMs: 2000, size: 12 };
     h.disk = "their edit";
