@@ -77,7 +77,7 @@ describe("inlineCssImages", () => {
   });
 
   it("skips the copies of a directive that nothing reads", async () => {
-    const mirrored = "--style:p { background: url(b.png); }\n;--background-image:url('c.png');";
+    const mirrored = "--style:p { color: red; background: url(b.png); }\n;--background-image:url('c.png');";
     const root = elements(`${mirrored}background-image:url('c.png');`);
     await inlineCssImages(root, "", IMAGES);
     expect(styleOf(root)).toBe(`${mirrored}background-image:${PNG};`);
