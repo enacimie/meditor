@@ -117,7 +117,8 @@ try {
   );
 
   // ── What the Document view hands the backend ─────────────────────────
-  const sent = (await exportPdf()).outline;
+  const outline = (await exportPdf()).outline;
+  const sent = outline?.entries;
   assert(
     Array.isArray(sent) && sent.length > 0,
     `the Document view should hand the backend its headings, got ${JSON.stringify(sent)}`,
@@ -142,7 +143,11 @@ try {
     generateDocumentOutline: true,
     generateTaggedPDF: true,
   });
-  const chrome = bookmarkTargets(Buffer.from(printed.result.data, "base64"));
+  const pdf = Buffer.from(printed.result.data, "base64");
+  const chrome = bookmarkTargets(pdf);
+  // The backend writes no bookmarks into a PDF with another number of sheets.
+  const sheets = (pdf.toString("latin1").match(/\/Type\s*\/Page(?!s)/g) || []).length;
+  assert(outline.pages === sheets, `${outline.pages} sheets handed over, ${sheets} printed`);
   assert(
     chrome.height > 0 && JSON.stringify(chrome.items.map((b) => b.title)) === JSON.stringify(sent.map((h) => h.title)),
     `the same headings as Chrome's own bookmarks, in the same order: ${JSON.stringify(chrome)}`,
@@ -165,10 +170,28 @@ try {
       `these are not ([ours, Chrome's]): ${JSON.stringify(misplaced)}`,
   );
 
+  // ── An export asked for right after an edit ──────────────────────────
+  // The pages are still the old ones: the headings must be read once the new
+  // ones are laid out.
+  await page.evaluate("document.querySelector('.cm-content').focus(), true");
+  const toEnd =
+    process.platform === "darwin"
+      ? { modifiers: 4, key: "ArrowDown", code: "ArrowDown", windowsVirtualKeyCode: 40 }
+      : { modifiers: 2, key: "End", code: "End", windowsVirtualKeyCode: 35 };
+  for (const type of ["keyDown", "keyUp"]) {
+    await page.send("Input.dispatchKeyEvent", { type, ...toEnd });
+  }
+  await page.send("Input.insertText", { text: "\n# Cuarto\n" });
+  const edited = (await exportPdf()).outline;
+  assert(
+    edited?.entries.at(-1)?.title === "Cuarto" && edited.entries.length === expected.length + 1,
+    `an export right after an edit should carry the edited headings: ${JSON.stringify(edited)}`,
+  );
+
   // ── The Web view has no pages to name ────────────────────────────────
   await page.evaluate("document.querySelector('.pane-view-label').closest('button').click(), true");
   await page.waitFor(
-    "document.querySelectorAll('.preview-scroll > .markdown-body:not(.preview-source) .markdown-toc a').length === 5",
+    "document.querySelectorAll('.preview-scroll > .markdown-body:not(.preview-source) .markdown-toc a').length === 6",
     { timeout: 20000, message: "the Web view should draw the document" },
   );
   const fromWeb = (await exportPdf()).outline;

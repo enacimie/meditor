@@ -113,7 +113,7 @@ fn outline_added_to(pdf: &[u8], route: Route) {
         heading(2, "Método", 0, 0.5),
         heading(1, "Dos", 1, 0.1),
     ];
-    let after = after_export(pdf, &format!("webview2-{route:?}"), &headings);
+    let after = after_export(pdf, &format!("webview2-{route:?}"), 2, &headings);
     let read = bookmarks(&after);
     let shape: Vec<(usize, &str, usize)> = read
         .iter()

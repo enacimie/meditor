@@ -2,7 +2,7 @@
 //! frontend sends it, what `export_pdf` does after printing, done on a file,
 //! and a reader for the bookmarks that follows incremental updates.
 
-use super::add_to_file;
+use super::{add_to_file, PdfOutline};
 use crate::export::PdfOutlineEntry;
 use crate::locale::Locale;
 use lopdf::{Document, Object, ObjectId};
@@ -20,8 +20,14 @@ pub(crate) fn heading(level: u8, title: &str, page: u32, top: f64) -> PdfOutline
 
 /// What `export_pdf` does to a PDF once the engine has printed it, done the
 /// same way, on a file: the metadata, then the bookmarks. For the print
-/// harnesses, which have a real engine's PDF to try it on.
-pub(crate) fn after_export(pdf: &[u8], tag: &str, outline: &[PdfOutlineEntry]) -> Vec<u8> {
+/// harnesses, which have a real engine's PDF to try it on: `pages` is how many
+/// sheets they laid out.
+pub(crate) fn after_export(
+    pdf: &[u8],
+    tag: &str,
+    pages: usize,
+    entries: &[PdfOutlineEntry],
+) -> Vec<u8> {
     let path = std::env::temp_dir().join(format!(
         "meditor-after-export-{}-{tag}.pdf",
         std::process::id()
@@ -32,7 +38,11 @@ pub(crate) fn after_export(pdf: &[u8], tag: &str, outline: &[PdfOutlineEntry]) -
         ..Default::default()
     };
     crate::pdf_meta::add_to_file(Locale::En, &path, Some(&meta));
-    add_to_file(Locale::En, &path, Some(outline));
+    let outline = PdfOutline {
+        pages,
+        entries: entries.to_vec(),
+    };
+    add_to_file(Locale::En, &path, Some(&outline));
     let after = std::fs::read(&path).expect("the PDF, after the export");
     let _ = std::fs::remove_file(&path);
     after

@@ -12,25 +12,31 @@
  * Windows: every heading on the pages, the front-matter's title among them,
  * and nothing from the page margins, where the running head is.
  */
-import type { PdfOutlineEntry } from "./backend/types";
+import type { PdfOutline, PdfOutlineEntry } from "./backend/types";
 
-/** What a heading shows, without the footnote calls it may carry. */
+/** What a heading says: without footnote calls, and a formula as its TeX. */
 function headingText(heading: HTMLElement): string {
   const copy = heading.cloneNode(true) as HTMLElement;
   for (const call of copy.querySelectorAll("sup.footnote-ref, .footnote-call, .footnote")) {
     call.remove();
   }
+  // KaTeX puts a formula there three times over: as MathML, as TeX and drawn.
+  for (const math of copy.querySelectorAll(".katex")) {
+    const tex = math.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
+    if (tex) math.replaceWith(tex);
+  }
   return (copy.textContent ?? "").replace(/\s+/g, " ").trim();
 }
 
 /**
- * The outline of the paged view inside `paged`, in reading order.
+ * The outline of the paged view inside `paged`: its sheets, and the headings
+ * on them in reading order.
  *
  * `top` is how far down its page a heading starts, as a fraction of the
  * page's height, so the view's zoom on screen has no say in it: the backend
  * turns it into points on the sheet the PDF has.
  */
-export function pdfOutline(paged: HTMLElement): PdfOutlineEntry[] {
+export function pdfOutline(paged: HTMLElement): PdfOutline {
   const entries: PdfOutlineEntry[] = [];
   const pages = paged.querySelectorAll<HTMLElement>(".pagedjs_page");
   pages.forEach((page, index) => {
@@ -48,5 +54,5 @@ export function pdfOutline(paged: HTMLElement): PdfOutlineEntry[] {
       }
     }
   });
-  return entries;
+  return { pages: pages.length, entries };
 }

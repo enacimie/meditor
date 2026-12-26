@@ -5,7 +5,7 @@ import type { DocumentStat } from "../externalChange";
 import type {
   Backend,
   PdfMeta,
-  PdfOutlineEntry,
+  PdfOutline,
   RecentEntry,
   SessionInput,
   SessionRestorePayload,
@@ -121,7 +121,7 @@ export const tauriBackend: Backend = {
     pageHeightIn?: number,
     paper?: string,
     meta?: PdfMeta,
-    outline?: PdfOutlineEntry[],
+    outline?: PdfOutline,
   ): Promise<boolean> {
     return invoke<boolean>("export_pdf", {
       defaultName,

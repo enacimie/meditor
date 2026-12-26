@@ -30,6 +30,16 @@ export type PdfOutlineEntry = {
   top: number;
 };
 
+/**
+ * What the Document view knows for the PDF's bookmarks: how many sheets it
+ * laid out, so they are only written into a PDF with as many, and the headings
+ * on them.
+ */
+export type PdfOutline = {
+  pages: number;
+  entries: PdfOutlineEntry[];
+};
+
 /** One row of the recent-documents menu. */
 export type RecentEntry = {
   /** The file's own name, which is what the row says. */
@@ -182,7 +192,7 @@ export type Backend = {
      * The Document view's headings, for the desktop backend to write as the
      * PDF's bookmarks where the engine wrote none.
      */
-    outline?: PdfOutlineEntry[],
+    outline?: PdfOutline,
   ): Promise<boolean>;
   /**
    * Print what is on screen.

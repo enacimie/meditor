@@ -20,13 +20,35 @@
 use crate::export::PdfOutlineEntry;
 use crate::locale::Locale;
 use lopdf::{dictionary, Document, IncrementalDocument, Object, ObjectId};
+use serde::Deserialize;
 use std::path::Path;
+
+/// What the Document view hands over: how many sheets it laid out, and the
+/// headings on them.
+pub struct PdfOutline {
+    pub pages: usize,
+    pub entries: Vec<PdfOutlineEntry>,
+}
+
+/// The outline in what the frontend sent, as far as it can be read: an entry
+/// that is not one is left out, and anything that is no outline gives none.
+pub fn read(sent: Option<serde_json::Value>) -> Option<PdfOutline> {
+    let sent = sent?;
+    let pages = usize::try_from(sent.get("pages")?.as_u64()?).ok()?;
+    let entries = sent
+        .get("entries")?
+        .as_array()?
+        .iter()
+        .filter_map(|entry| PdfOutlineEntry::deserialize(entry).ok())
+        .collect();
+    Some(PdfOutline { pages, entries })
+}
 
 /// Add `outline` to the PDF at `path` as its bookmarks, in place and
 /// atomically. No headings, an outline already there, a file that will not
 /// parse, or a write that fails: the file is left as it was.
-pub fn add_to_file(locale: Locale, path: &Path, outline: Option<&[PdfOutlineEntry]>) {
-    let Some(outline) = outline.filter(|entries| !entries.is_empty()) else {
+pub fn add_to_file(locale: Locale, path: &Path, outline: Option<&PdfOutline>) {
+    let Some(outline) = outline.filter(|outline| !outline.entries.is_empty()) else {
         return;
     };
     let pdf = match std::fs::read(path) {
@@ -44,8 +66,9 @@ pub fn add_to_file(locale: Locale, path: &Path, outline: Option<&[PdfOutlineEntr
 }
 
 /// `pdf` with `outline` added, or `None` when there is nothing to add, the
-/// engine wrote an outline of its own, or the update cannot be made.
-fn updated(pdf: &[u8], outline: &[PdfOutlineEntry]) -> Option<Vec<u8>> {
+/// engine wrote an outline of its own, the view laid out another number of
+/// sheets, or the update cannot be made.
+fn updated(pdf: &[u8], outline: &PdfOutline) -> Option<Vec<u8>> {
     match update(pdf, outline) {
         Ok(updated) => updated,
         Err(error) => {
@@ -65,7 +88,7 @@ struct Item<'a> {
     top: Option<f64>,
 }
 
-fn update(pdf: &[u8], outline: &[PdfOutlineEntry]) -> lopdf::Result<Option<Vec<u8>>> {
+fn update(pdf: &[u8], outline: &PdfOutline) -> lopdf::Result<Option<Vec<u8>>> {
     let mut document: IncrementalDocument = pdf.try_into()?;
     let engine = document.get_prev_documents();
     let catalog = engine.trailer.get(b"Root")?.as_reference()?;
@@ -73,7 +96,16 @@ fn update(pdf: &[u8], outline: &[PdfOutlineEntry]) -> lopdf::Result<Option<Vec<u
         return Ok(None);
     }
     let pages: Vec<ObjectId> = engine.get_pages().into_values().collect();
-    let items = items(engine, &pages, outline);
+    // With another number of sheets, a page index names another page.
+    if pages.len() != outline.pages {
+        eprintln!(
+            "the PDF has no bookmarks: it has {} pages and the view had {}",
+            pages.len(),
+            outline.pages
+        );
+        return Ok(None);
+    }
+    let items = items(engine, &pages, &outline.entries);
     if items.is_empty() {
         return Ok(None);
     }

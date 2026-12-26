@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect } from "vitest";
+import { md } from "./markdown";
 import { pdfOutline } from "./pdfOutline";
 
 /** Where an element is on screen: only its top and height matter here. */
@@ -38,7 +39,7 @@ describe("pdfOutline", () => {
       '<h1 data-y="80">Informe</h1><h1 data-y="250">Primero</h1><h2 data-y="780">Uno</h2>',
       '<h1 data-y="1680">Segundo</h1><p>Texto.</p><h3 data-y="1380">Detalle</h3>',
     );
-    expect(pdfOutline(view)).toEqual([
+    expect(pdfOutline(view).entries).toEqual([
       { level: 1, title: "Informe", page: 0, top: 0.08 },
       { level: 1, title: "Primero", page: 0, top: 0.25 },
       { level: 2, title: "Uno", page: 0, top: 0.78 },
@@ -48,7 +49,7 @@ describe("pdfOutline", () => {
   });
 
   it("leaves the page margins out: the running head is not one of the document's headings", () => {
-    const titles = pdfOutline(pagedView('<h1 data-y="100">Uno</h1>')).map((entry) => entry.title);
+    const titles = pdfOutline(pagedView('<h1 data-y="100">Uno</h1>')).entries.map((entry) => entry.title);
     expect(titles).toEqual(["Uno"]);
   });
 
@@ -57,7 +58,7 @@ describe("pdfOutline", () => {
       '<h2 data-y="100">Método<sup class="footnote-ref"><a href="#fn1">1</a></sup></h2>' +
         '<h2 data-y="200">Datos<span class="footnote">Una nota.</span> y   resultados</h2>',
     );
-    expect(pdfOutline(view).map((entry) => entry.title)).toEqual(["Método", "Datos y resultados"]);
+    expect(pdfOutline(view).entries.map((entry) => entry.title)).toEqual(["Método", "Datos y resultados"]);
   });
 
   it("counts a heading paged.js split across two pages once, where it starts", () => {
@@ -65,22 +66,40 @@ describe("pdfOutline", () => {
       '<h2 data-y="900" data-split-to="h">Un título que no cabe</h2>',
       '<h2 data-y="1100" data-split-from="h">en su página</h2>',
     );
-    expect(pdfOutline(view)).toEqual([
+    expect(pdfOutline(view).entries).toEqual([
       { level: 2, title: "Un título que no cabe", page: 0, top: 0.9 },
     ]);
   });
 
   it("leaves out a heading with no text", () => {
     const view = pagedView('<h2 data-y="100"> <img alt=""> </h2><h2 data-y="200">Uno</h2>');
-    expect(pdfOutline(view).map((entry) => entry.title)).toEqual(["Uno"]);
+    expect(pdfOutline(view).entries.map((entry) => entry.title)).toEqual(["Uno"]);
   });
 
   it("keeps a heading laid out past its page's box within it", () => {
     const view = pagedView('<h2 data-y="-50">Arriba</h2><h2 data-y="1050">Abajo</h2>');
-    expect(pdfOutline(view).map((entry) => entry.top)).toEqual([0, 1]);
+    expect(pdfOutline(view).entries.map((entry) => entry.top)).toEqual([0, 1]);
   });
 
   it("has nothing to say without pages", () => {
-    expect(pdfOutline(document.createElement("div"))).toEqual([]);
+    expect(pdfOutline(document.createElement("div"))).toEqual({ pages: 0, entries: [] });
+  });
+
+  it("counts the sheets, the ones without headings too", () => {
+    expect(pdfOutline(pagedView('<h1 data-y="100">Uno</h1>', "<p>Texto.</p>", "")).pages).toBe(3);
+  });
+
+  it("titles a heading with a formula with its TeX, once", () => {
+    const view = pagedView(md.render("## Energy $E=mc^2$ and $\\alpha$\n"));
+    expect(pdfOutline(view).entries.map((entry) => entry.title)).toEqual([
+      "Energy E=mc^2 and \\alpha",
+    ]);
+  });
+
+  it("puts a heading on a page with no size at its top, not at no number", () => {
+    // A hidden preview measures nothing: every box is zero.
+    const view = pagedView('<h1 data-y="0">Uno</h1>');
+    place(view.querySelector(".pagedjs_page")!, 0, 0);
+    expect(pdfOutline(view).entries).toEqual([{ level: 1, title: "Uno", page: 0, top: 0 }]);
   });
 });
