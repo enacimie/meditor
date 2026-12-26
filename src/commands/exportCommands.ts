@@ -181,6 +181,7 @@ export function createExportCommands(
             lang,
             rtl: isRtl(lang),
             t,
+            docHandle: active.handle ?? null,
           })
         : await (
             await import("../exportHtml")
