@@ -2,11 +2,14 @@
  * Standalone HTML export for Marp decks.
  *
  * Renders every slide and wraps them in a single self-contained page: Marp's
- * scoped theme CSS plus KaTeX with its fonts inlined, no scripts and no
- * external references, so the deck opens anywhere with no network access.
+ * scoped theme CSS plus KaTeX with its fonts inlined and no scripts. Pictures
+ * beside the deck travel inside the file, backgrounds included, so it opens on
+ * another machine as it looked here; only an `https:` link needs the network.
  * Slides stack for reading; printing puts one on each page.
  */
 import { renderMarp } from "./marpEngine";
+import { inlineCssImages } from "./cssImages";
+import { resolveRelativeImages } from "./documentImages";
 import { documentTitle, escapeHtml, katexCssIfNeeded, EXPORT_CSP } from "./exportHtml";
 import { renderMermaidBlocks } from "./previewRenderer";
 import type { TranslationFn } from "./i18n/translations";
@@ -52,7 +55,15 @@ export async function exportMarpToHtml(
     lang,
     rtl,
     t,
-  }: { fileName: string; lang: string; rtl: boolean; t: TranslationFn },
+    docHandle,
+  }: {
+    fileName: string;
+    lang: string;
+    rtl: boolean;
+    t: TranslationFn;
+    /** The open deck, so images beside it travel inside the export. */
+    docHandle?: string | null;
+  },
 ): Promise<string> {
   const { html, css } = renderMarp(markdown);
   // Diagram any mermaid fences into the slide markup before serialising, so
@@ -61,9 +72,14 @@ export async function exportMarpToHtml(
   host.innerHTML = html;
   const seqRef = { current: 0 };
   await renderMermaidBlocks(host, seqRef, () => false, t);
+  // The file's CSP takes no picture by path, so each one goes in as `data:`,
+  // as the Markdown export's do.
+  const images = docHandle ? { handle: docHandle, locale: lang, format: "data" as const } : undefined;
+  await resolveRelativeImages(host, images);
+  const deckCss = await inlineCssImages(host, css, images);
   const bodyHtml = host.innerHTML;
   const extraCss = await katexCssIfNeeded(bodyHtml);
-  const styles = [MARP_EXPORT_CSS, css, ...extraCss]
+  const styles = [MARP_EXPORT_CSS, deckCss, ...extraCss]
     .filter((block) => block.trim().length > 0)
     .join("\n");
   return `<!doctype html>
